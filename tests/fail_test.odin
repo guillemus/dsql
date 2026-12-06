@@ -152,3 +152,108 @@ a_failing_script_returns_its_error :: proc(t: ^testing.T) {
 	testing.expect_value(t, dsql.error_message(db), "UNIQUE constraint failed: kv.k")
 	testing.expect_value(t, len(captured.lines), 0)
 }
+
+@(test)
+sql_the_file_rejects_is_an_error :: proc(t: ^testing.T) {
+	db := memory_db(t)
+	defer dsql.close(db)
+
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = log_capture(&captured)
+
+	testing.expect_value(t, dsql.exec(db, `SELECT * FROM missing`), dsql.Error.SQL)
+	testing.expect_value(t, dsql.error_message(db), "no such table: missing")
+	expect_logged(t, &captured, "no such table: missing\n\tSELECT * FROM missing")
+	log_clear(&captured)
+
+	id: i64
+	err := dsql.get(db, &id, `SELECT id FROM pages WHERE name = "Home"`)
+	testing.expect_value(t, err, dsql.Error.SQL)
+	expect_logged(t, &captured, `no such column: "Home"`)
+}
+
+@(test)
+a_row_that_does_not_fit_is_scan :: proc(t: ^testing.T) {
+	db := memory_db(t)
+	defer dsql.close(db)
+
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = log_capture(&captured)
+
+	page: Page
+	err := dsql.get(db, &page, `SELECT id, name, position FROM pages WHERE id = 1`)
+	testing.expect_value(t, err, dsql.Error.Scan)
+	expect_logged(t, &captured, `column "position" has no field in Page`)
+	log_clear(&captured)
+
+	err = dsql.get(db, &page, `SELECT id, cam_x AS "camera.x" FROM pages WHERE id = 2`)
+	testing.expect_value(t, err, dsql.Error.Scan)
+	expect_logged(t, &captured, `column "camera.x" is NULL but Page.camera.x is f64; use Maybe(f64)`)
+	log_clear(&captured)
+
+	number: i64
+	err = dsql.get(db, &number, `SELECT name FROM pages WHERE id = 1`)
+	testing.expect_value(t, err, dsql.Error.Scan)
+	expect_logged(t, &captured, `column "name" holds TEXT but the destination is i64`)
+	log_clear(&captured)
+
+	small: u8
+	testing.expect_value(t, dsql.get(db, &small, `SELECT 300`), dsql.Error.Scan)
+	expect_logged(t, &captured, `column "300" holds 300, which doesn't fit the destination (u8)`)
+	log_clear(&captured)
+
+	testing.expect_value(t, dsql.get(db, &number, `SELECT 1, 2`), dsql.Error.Scan)
+	expect_logged(t, &captured, "a i64 takes one column but the query returns 2")
+	log_clear(&captured)
+
+	both: struct {
+		id: i64,
+	}
+	err = dsql.get(db, &both, `SELECT f.id, g.id FROM frames f JOIN pages g ON g.id = f.page`)
+	testing.expect_value(t, err, dsql.Error.Scan)
+	expect_logged(t, &captured, `two columns are named "id"; name them apart with AS`)
+
+	// The connection is still fine afterwards.
+	expect_ok(t, dsql.get(db, &number, `SELECT count(*) FROM pages`))
+	testing.expect_value(t, number, 2)
+}
+
+@(test)
+a_row_that_does_not_fit_writes_nothing :: proc(t: ^testing.T) {
+	db := memory_db(t)
+	defer dsql.close(db)
+
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = log_capture(&captured)
+
+	query :: `SELECT id, name, cam_x AS "camera.x" FROM pages ORDER BY id`
+
+	page := Page {
+		name = "kept",
+	}
+	err := dsql.get(db, &page, `SELECT id, name, cam_x AS "camera.x" FROM pages WHERE id = 2`)
+	testing.expect_value(t, err, dsql.Error.Scan)
+	testing.expect_value(t, page.id, 0)
+	testing.expect_value(t, page.name, "kept")
+
+	// select keeps the rows before the bad one.
+	pages := make([dynamic]Page, context.temp_allocator)
+	testing.expect_value(t, dsql.select(db, &pages, query), dsql.Error.Scan)
+	testing.expect_value(t, len(pages), 1)
+	testing.expect_value(t, pages[0].camera.x, 10)
+
+	// A cursor stops at the bad row, and rows_close returns why.
+	rows, open_err := dsql.rows_open(db, query)
+	expect_ok(t, open_err)
+	scanned := 0
+	for dsql.rows_next(&rows) {
+		dsql.rows_scan(&rows, &page) or_break
+		scanned += 1
+	}
+	testing.expect_value(t, scanned, 1)
+	testing.expect_value(t, dsql.rows_close(&rows), dsql.Error.Scan)
+	testing.expect_value(t, len(captured.lines), 3)
+}

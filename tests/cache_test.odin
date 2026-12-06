@@ -131,6 +131,36 @@ a_schema_change_reshapes_a_kept_query :: proc(t: ^testing.T) {
 }
 
 @(test)
+a_schema_change_a_kept_plan_no_longer_fits_is_scan :: proc(t: ^testing.T) {
+	db := memory_db(t)
+	defer dsql.close(db)
+
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = log_capture(&captured)
+
+	query :: `SELECT * FROM kv WHERE k = ?`
+	expect_ok(t, dsql.exec(db, `INSERT INTO kv VALUES ('a', 1)`))
+
+	Two :: struct {
+		k: string,
+		v: i64,
+	}
+	two: Two
+	expect_ok(t, dsql.get(db, &two, query, "a", allocator = context.temp_allocator))
+
+	// An older build reading a newer file: * now has a column Two has no field for.
+	expect_ok(t, dsql.exec(db, `ALTER TABLE kv ADD COLUMN extra INTEGER NOT NULL DEFAULT 7`))
+	testing.expect_value(t, dsql.get(db, &two, query, "a"), dsql.Error.Scan)
+	expect_logged(t, &captured, `column "extra" has no field in Two`)
+	log_clear(&captured)
+
+	// The plan that no longer fits is dropped, so it fails the same way again.
+	testing.expect_value(t, dsql.get(db, &two, query, "a"), dsql.Error.Scan)
+	expect_logged(t, &captured, `column "extra" has no field in Two`)
+}
+
+@(test)
 reads_end_so_other_writers_show_and_checkpoints_finish :: proc(t: ^testing.T) {
 	path := file_path("snapshot")
 

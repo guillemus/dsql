@@ -53,9 +53,10 @@ Odin rejects absolute paths here.
 - Fields can be integers, enums, floats, bools, strings, `[]u8`, or distinct types of these.
 - Every call returns an `Error`, and `.None` is zero, so `or_return` works.
   - Expected ones are yours to handle and aren't logged: `No_Rows` (from `get`), `Empty_List` (from `expand_in`), `Unique`, `Foreign_Key`, `Constraint`.
-  - The machine's are also logged with the SQL and the caller: `Busy`, `Read_Only`, `Full`, `IO`, `Corrupt`, `No_Memory`, `Other`.
-  - Match a group with a range: `case .No_Rows ..= .Constraint:` or `case .Busy ..= .Other:`.
-- Mistakes in the calling code panic. These include bad SQL, wrong arguments, a column with no field, and a value that doesn't fit its field.
+  - A file that doesn't match the code is logged with the SQL and the caller: `SQL` (SQLite rejected it: a typo, or a table or column the file doesn't have) and `Scan` (a row doesn't fit: a column with no field, NULL into a plain field, the wrong type, a number too big). A row that doesn't fit writes nothing.
+  - The machine's are also logged: `Busy`, `Read_Only`, `Full`, `IO`, `Corrupt`, `No_Memory`, `Other`.
+  - Match a group with a range: `case .No_Rows ..= .Constraint:`, `case .SQL ..= .Scan:` or `case .Busy ..= .Other:`.
+- Mistakes in the calling code panic, since they fail the same way every run. These include wrong arguments and a field type dsql can't read.
 - Statements are compiled once and kept (`cache_size`, 256 by default).
 - Double-quoted strings are off on every connection: `"x"` is always a column.
 

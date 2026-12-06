@@ -10,10 +10,10 @@ arguments to ? in order, or struct fields to :name.
 
 	dsql.named_exec(db, `UPDATE pages SET name = :name WHERE id = :id`, page)
 
-Every call returns an Error: .None, something the caller expects (no row, a constraint), or the
-machine's (busy, a full disk), which is also logged with the SQL and the caller. A mistake in the
-calling code (bad SQL, wrong arguments, a column with no field, NULL into a field that isn't a
-Maybe) panics.
+Every call returns an Error: .None, something the caller expects (no row, a constraint), a file
+that doesn't match the code (SQL it rejects, a row that doesn't fit), or the machine's (busy, a
+full disk). The last two are also logged with the SQL and the caller. A mistake in the calling code
+(wrong arguments, a field type dsql can't read) panics.
 
 Files without #+private hold the API; the ones with it hold everything else.
 */
@@ -58,7 +58,8 @@ named_get :: proc(
 	return row_read(db, statement, cached, dest, sql, allocator, loc)
 }
 
-// Appends every row to dest. Text and blobs go in dest's allocator.
+// Appends every row to dest. Text and blobs go in dest's allocator. On .Scan, dest keeps the rows
+// before the bad one.
 select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #caller_location) -> Error {
 	statement, cached := statement_get(db, sql, loc) or_return
 	defer statement_release(statement, cached)
@@ -84,12 +85,14 @@ select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #ca
 		}
 
 		if !planned {
-			plan, spare = plan_find(db, statement, cached, T, loc)
+			plan, spare = plan_find(db, statement, cached, T, sql, loc) or_return
 			planned = true
 		}
 
+		row_check(statement, plan, sql, loc) or_return
+
 		row: T
-		row_write(statement, plan, &row, allocator, true, loc)
+		row_write(statement, plan, &row, allocator, true)
 		if _, err := append(dest, row); err != nil {
 			log.errorf("dsql: can't grow the list: %v", err, location = loc)
 			return .No_Memory

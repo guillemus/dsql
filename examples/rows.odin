@@ -13,7 +13,7 @@ rows :: proc(db: ^dsql.DB) -> dsql.Error {
 
 	frame: Frame
 	for dsql.rows_next(&cursor) {
-		dsql.rows_scan(&cursor, &frame)
+		dsql.rows_scan(&cursor, &frame) or_break
 		// frame.name points into SQLite until the next row: clone it to keep it.
 		fmt.printfln("  page %d  %-7s (%v, %v)", frame.page, frame.name, frame.x, frame.y)
 	}

@@ -10,7 +10,7 @@ import "core:strings"
 // Turns a failed result code into an Error, logging it when it's the machine's.
 error_report :: proc(db: ^DB, code: c.int, sql: string, loc: runtime.Source_Code_Location) -> Error {
 	err := error_from_code(code)
-	if err >= .Busy {
+	if err >= .SQL {
 		if sql == "" {
 			log.errorf("dsql: %s", sqlite3_errmsg(db.handle), location = loc)
 		} else {
@@ -29,6 +29,8 @@ error_from_code :: proc(code: c.int) -> Error {
 	}
 
 	switch code & 0xff {
+	case SQLITE_ERROR:
+		return .SQL
 	case SQLITE_CONSTRAINT, SQLITE_MISMATCH:
 		return .Constraint
 	case SQLITE_BUSY, SQLITE_LOCKED:
@@ -46,6 +48,13 @@ error_from_code :: proc(code: c.int) -> Error {
 	}
 	// Never None: a failure that reads as success would be worse than a vague one.
 	return .Other
+}
+
+// Logs why a row doesn't fit its destination, with the SQL and the caller.
+scan_fail :: proc(sql: string, loc: runtime.Source_Code_Location, format: string, args: ..any) -> Error {
+	message := fmt.tprintf(format, ..args)
+	log.errorf("dsql: %s\n\t%s", message, strings.trim_space(sql), location = loc)
+	return .Scan
 }
 
 // A mistake in the calling code, not a state to recover from.

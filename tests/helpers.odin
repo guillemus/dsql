@@ -127,11 +127,16 @@ log_capture_proc :: proc(
 	append(&captured.lines, line)
 }
 
-log_destroy :: proc(captured: ^Log) {
+log_clear :: proc(captured: ^Log) {
 	for line in captured.lines {
 		delete(line.text)
 		delete(line.file)
 	}
+	clear(&captured.lines)
+}
+
+log_destroy :: proc(captured: ^Log) {
+	log_clear(captured)
 	delete(captured.lines)
 }
 

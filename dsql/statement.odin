@@ -68,10 +68,6 @@ statement_prepare :: proc(
 	tail: [^]u8
 	code := sqlite3_prepare_v3(db.handle, raw_data(sql), c.int(len(sql)), flags, &statement, &tail)
 	if code != SQLITE_OK {
-		// SQLITE_ERROR is the SQL itself: a typo, a table or column that doesn't exist.
-		if code & 0xff == SQLITE_ERROR {
-			bug(loc, "dsql: %s\n%s", sqlite3_errmsg(db.handle), sql)
-		}
 		return nil, error_report(db, code, sql, loc)
 	}
 

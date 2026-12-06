@@ -11,7 +11,7 @@ Rows :: struct {
 	loc:       runtime.Source_Code_Location,
 	plan:      Plan,
 	spare:     bool,
-	// Set when a step failed; rows_next stops and rows_close returns it.
+	// Set when a step or a scan failed; rows_next stops and rows_close returns it.
 	err:       Error,
 	done:      bool,
 }
@@ -23,7 +23,7 @@ Rows :: struct {
 //
 // 	frame: struct {id: i64, html: string}
 // 	for dsql.rows_next(&rows) {
-// 		dsql.rows_scan(&rows, &frame)
+// 		dsql.rows_scan(&rows, &frame) or_break
 // 	}
 // 	return rows.err
 rows_open :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (rows: Rows, err: Error) {
@@ -59,16 +59,32 @@ rows_next :: proc(rows: ^Rows) -> bool {
 }
 
 // Fills dest from the current row. Text and blobs point into SQLite and last until the next
-// rows_next: clone what you keep.
-rows_scan :: proc(rows: ^Rows, dest: ^$T, loc := #caller_location) {
+// rows_next: clone what you keep. .Scan when the row doesn't fit, which also ends the loop.
+rows_scan :: proc(rows: ^Rows, dest: ^$T, loc := #caller_location) -> Error {
 	if rows.plan.type != T {
 		if rows.spare {
 			delete(rows.plan.targets, rows.db.allocator)
 		}
-		rows.plan, rows.spare = plan_find(rows.db, rows.statement, rows.cached, T, loc)
+
+		plan, spare, err := plan_find(rows.db, rows.statement, rows.cached, T, rows.sql, loc)
+		rows.plan = plan
+		rows.spare = spare
+		if err != .None {
+			rows.err = err
+			rows.done = true
+			return err
+		}
 	}
 
-	row_write(rows.statement, rows.plan, dest, {}, false, loc)
+	err := row_check(rows.statement, rows.plan, rows.sql, loc)
+	if err != .None {
+		rows.err = err
+		rows.done = true
+		return err
+	}
+
+	row_write(rows.statement, rows.plan, dest, {}, false)
+	return .None
 }
 
 // Ends the query, returning the error a step met.
