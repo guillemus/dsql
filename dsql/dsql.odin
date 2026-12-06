@@ -14,6 +14,8 @@ Every call returns an Error: .None, something the caller expects (no row, a cons
 machine's (busy, a full disk), which is also logged with the SQL and the caller. A mistake in the
 calling code (bad SQL, wrong arguments, a column with no field, NULL into a field that isn't a
 Maybe) panics.
+
+Files without #+private hold the API; the ones with it hold everything else.
 */
 package dsql
 
@@ -131,89 +133,6 @@ exec_script :: proc(db: ^DB, sql: string, loc := #caller_location) -> Error {
 	return .None
 }
 
-// A cursor over a query's rows, for results too big to hold at once.
-Rows :: struct {
-	db:        ^DB,
-	statement: ^Stmt,
-	cached:    ^Cached,
-	sql:       string,
-	loc:       runtime.Source_Code_Location,
-	plan:      Plan,
-	spare:     bool,
-	// Set when a step failed; rows_next stops and rows_close returns it.
-	err:       Error,
-	done:      bool,
-}
-
-// Starts a query to step through with rows_next and rows_scan.
-//
-// 	rows := dsql.rows_open(db, query, project) or_return
-// 	defer dsql.rows_close(&rows)
-//
-// 	frame: struct {id: i64, html: string}
-// 	for dsql.rows_next(&rows) {
-// 		dsql.rows_scan(&rows, &frame)
-// 	}
-// 	return rows.err
-rows_open :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (rows: Rows, err: Error) {
-	statement, cached := statement_get(db, sql, loc) or_return
-	bind_positional(statement, args, loc)
-
-	rows = Rows {
-		db        = db,
-		statement = statement,
-		cached    = cached,
-		sql       = sql,
-		loc       = loc,
-	}
-	return rows, .None
-}
-
-// Moves to the next row; false at the end or when it failed (rows.err).
-rows_next :: proc(rows: ^Rows) -> bool {
-	if rows.done || rows.statement == nil {
-		return false
-	}
-
-	switch code := sqlite3_step(rows.statement); code {
-	case SQLITE_ROW:
-		return true
-	case SQLITE_DONE:
-		rows.done = true
-	case:
-		rows.done = true
-		rows.err = error_report(rows.db, code, rows.sql, rows.loc)
-	}
-	return false
-}
-
-// Fills dest from the current row. Text and blobs point into SQLite and last until the next
-// rows_next: clone what you keep.
-rows_scan :: proc(rows: ^Rows, dest: ^$T, loc := #caller_location) {
-	if rows.plan.type != T {
-		if rows.spare {
-			delete(rows.plan.targets, rows.db.allocator)
-		}
-		rows.plan, rows.spare = plan_find(rows.db, rows.statement, rows.cached, T, loc)
-	}
-
-	row_write(rows.statement, rows.plan, dest, {}, false, loc)
-}
-
-// Ends the query, returning the error a step met.
-rows_close :: proc(rows: ^Rows) -> Error {
-	if rows.statement != nil {
-		statement_release(rows.statement, rows.cached)
-		if rows.spare {
-			delete(rows.plan.targets, rows.db.allocator)
-		}
-	}
-
-	rows.statement = nil
-	rows.done = true
-	return rows.err
-}
-
 // sqlx.In: spreads each slice argument over its ?, so `id IN (?)` with three ids becomes
 // `id IN (?, ?, ?)`. Other arguments pass through. []u8 is a blob, not a list. .Empty_List for an
 // empty list, which SQL can't express.
@@ -320,63 +239,4 @@ expand_in :: proc(
 	// Each any points at a copy or into the caller's lists, never at args itself.
 	out_args = transmute([]any)runtime.Raw_Slice{raw_data(list), len(list)}
 	return strings.to_string(builder), out_args, .None
-}
-
-// An argument's value may live only as long as the call; keep a copy.
-@(private = "file")
-value_copy :: proc(value: any, allocator: runtime.Allocator) -> any {
-	if value.id == nil || value.data == nil {
-		return value
-	}
-
-	type_info := type_info_of(value.id)
-	data, _ := runtime.mem_alloc_non_zeroed(type_info.size, type_info.align, allocator)
-	runtime.mem_copy_non_overlapping(raw_data(data), value.data, type_info.size)
-	return any{raw_data(data), value.id}
-}
-
-@(private = "file")
-char_is_name_start :: proc(char: u8) -> bool {
-	return char == '_' || (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
-}
-
-@(private = "file")
-row_read :: proc(
-	db: ^DB,
-	statement: ^Stmt,
-	cached: ^Cached,
-	dest: ^$T,
-	sql: string,
-	allocator: runtime.Allocator,
-	loc: runtime.Source_Code_Location,
-) -> Error {
-	switch code := sqlite3_step(statement); code {
-	case SQLITE_ROW:
-	case SQLITE_DONE:
-		return .No_Rows
-	case:
-		return error_report(db, code, sql, loc)
-	}
-
-	plan, spare := plan_find(db, statement, cached, T, loc)
-	defer if spare do delete(plan.targets, db.allocator)
-
-	// Into a copy, so a panic halfway leaves dest whole.
-	row := dest^
-	row_write(statement, plan, &row, allocator, true, loc)
-	dest^ = row
-	return .None
-}
-
-@(private = "file")
-statement_run :: proc(db: ^DB, statement: ^Stmt, sql: string, loc: runtime.Source_Code_Location) -> Error {
-	for {
-		switch code := sqlite3_step(statement); code {
-		case SQLITE_ROW:
-		case SQLITE_DONE:
-			return .None
-		case:
-			return error_report(db, code, sql, loc)
-		}
-	}
 }

@@ -1,3 +1,4 @@
+#+private
 package dsql
 
 import "core:c"
