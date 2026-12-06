@@ -46,17 +46,21 @@ migrate :: proc(db: ^dsql.DB) -> dsql.Error {
 	dsql.get(db, &version, `PRAGMA user_version`) or_return
 
 	for script, i in MIGRATIONS[version:] {
-		next := version + i + 1
+		next_version := version + i + 1
 		dsql.exec(db, `BEGIN IMMEDIATE`) or_return
+
 		// A PRAGMA takes no ? arguments, so the number goes into the SQL.
 		err := dsql.exec_script(db, script)
-		if err == .None do err = dsql.exec(db, fmt.tprintf("PRAGMA user_version = %d", next))
+		if err == .None {
+			err = dsql.exec(db, fmt.tprintf("PRAGMA user_version = %d", next_version))
+		}
 		if err != .None {
 			dsql.exec(db, `ROLLBACK`)
 			return err
 		}
+
 		dsql.exec(db, `COMMIT`) or_return
-		fmt.printfln("schema at version %d", next)
+		fmt.printfln("schema at version %d", next_version)
 	}
 	return .None
 }

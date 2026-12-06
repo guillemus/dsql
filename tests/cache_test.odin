@@ -10,7 +10,9 @@ a_query_compiles_once :: proc(t: ^testing.T) {
 
 	before := db.prepares
 	count: i64
-	for _ in 0 ..< 5 do expect_ok(t, dsql.get(db, &count, `SELECT count(*) FROM frames WHERE page = ?`, 1))
+	for _ in 0 ..< 5 {
+		expect_ok(t, dsql.get(db, &count, `SELECT count(*) FROM frames WHERE page = ?`, 1))
+	}
 
 	testing.expect_value(t, db.prepares - before, 1)
 	testing.expect_value(t, count, 2)
@@ -60,18 +62,18 @@ the_cache_drops_the_least_recently_used :: proc(t: ^testing.T) {
 	db := memory_db(t, cache_size = 2)
 	defer dsql.close(db)
 
-	n: i64
-	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
-	expect_ok(t, dsql.get(db, &n, `SELECT 2`))
-	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
-	expect_ok(t, dsql.get(db, &n, `SELECT 3`))
+	number: i64
+	expect_ok(t, dsql.get(db, &number, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &number, `SELECT 2`))
+	expect_ok(t, dsql.get(db, &number, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &number, `SELECT 3`))
 	testing.expect_value(t, dsql.cached_count(db), 2)
 
 	// SELECT 2 went; SELECT 1 was used since, so it stayed.
 	before := db.prepares
-	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &number, `SELECT 1`))
 	testing.expect_value(t, db.prepares, before)
-	expect_ok(t, dsql.get(db, &n, `SELECT 2`))
+	expect_ok(t, dsql.get(db, &number, `SELECT 2`))
 	testing.expect_value(t, db.prepares, before + 1)
 }
 
@@ -81,8 +83,10 @@ a_cache_of_zero_keeps_nothing :: proc(t: ^testing.T) {
 	defer dsql.close(db)
 
 	before := db.prepares
-	n: i64
-	for _ in 0 ..< 3 do expect_ok(t, dsql.get(db, &n, `SELECT 1`))
+	number: i64
+	for _ in 0 ..< 3 {
+		expect_ok(t, dsql.get(db, &number, `SELECT 1`))
+	}
 	testing.expect_value(t, db.prepares - before, 3)
 	testing.expect_value(t, dsql.cached_count(db), 0)
 }
@@ -122,7 +126,8 @@ a_schema_change_reshapes_a_kept_query :: proc(t: ^testing.T) {
 	}
 	again: Two_Again
 	expect_ok(t, dsql.get(db, &again, query, "a", allocator = context.temp_allocator))
-	testing.expect_value(t, again.extra.? or_else 0, 7)
+	extra := again.extra.? or_else 0
+	testing.expect_value(t, extra, 7)
 }
 
 @(test)
@@ -165,8 +170,8 @@ reads_end_so_other_writers_show_and_checkpoints_finish :: proc(t: ^testing.T) {
 close_finalizes_kept_statements :: proc(t: ^testing.T) {
 	db := memory_db(t)
 
-	n: i64
-	expect_ok(t, dsql.get(db, &n, `SELECT count(*) FROM pages`))
+	count: i64
+	expect_ok(t, dsql.get(db, &count, `SELECT count(*) FROM pages`))
 	testing.expect(t, dsql.cached_count(db) > 0)
 
 	// sqlite3_close fails while any statement lives.

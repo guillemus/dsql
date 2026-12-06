@@ -27,7 +27,9 @@ read :: proc(db: ^dsql.DB) -> dsql.Error {
 	// select appends every row, and allocates in the array's allocator.
 	projects := make([dynamic]Project, context.temp_allocator)
 	dsql.select(db, &projects, `SELECT id, name, theme FROM projects ORDER BY id`) or_return
-	for p in projects do fmt.printfln("  %d %s theme=%v", p.id, p.name, p.theme)
+	for listed in projects {
+		fmt.printfln("  %d %s theme=%v", listed.id, listed.name, listed.theme)
+	}
 
 	// get returns .No_Rows when there's no row, and dest stays as it was.
 	missing := Project {

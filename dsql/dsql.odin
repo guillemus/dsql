@@ -32,11 +32,11 @@ get :: proc(
 	allocator := context.allocator,
 	loc := #caller_location,
 ) -> Error {
-	stmt, cached := statement(db, sql, loc) or_return
-	defer release(stmt, cached)
+	statement, cached := statement_get(db, sql, loc) or_return
+	defer statement_release(statement, cached)
 
-	bind_positional(stmt, args, loc)
-	return read_one(db, stmt, cached, dest, sql, allocator, loc)
+	bind_positional(statement, args, loc)
+	return row_read(db, statement, cached, dest, sql, allocator, loc)
 }
 
 // get with :name parameters taken from arg's fields, as named_exec. For an INSERT ...
@@ -49,43 +49,45 @@ named_get :: proc(
 	allocator := context.allocator,
 	loc := #caller_location,
 ) -> Error {
-	stmt, cached := statement(db, sql, loc) or_return
-	defer release(stmt, cached)
+	statement, cached := statement_get(db, sql, loc) or_return
+	defer statement_release(statement, cached)
 
-	bind_named(stmt, arg, loc)
-	return read_one(db, stmt, cached, dest, sql, allocator, loc)
+	bind_named(statement, arg, loc)
+	return row_read(db, statement, cached, dest, sql, allocator, loc)
 }
 
 // Appends every row to dest. Text and blobs go in dest's allocator.
 select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #caller_location) -> Error {
-	stmt, cached := statement(db, sql, loc) or_return
-	defer release(stmt, cached)
+	statement, cached := statement_get(db, sql, loc) or_return
+	defer statement_release(statement, cached)
 
-	bind_positional(stmt, args, loc)
+	bind_positional(statement, args, loc)
 
 	allocator := dest.allocator
-	if allocator.procedure == nil do allocator = context.allocator
+	if allocator.procedure == nil {
+		allocator = context.allocator
+	}
 
 	plan: Plan
 	spare, planned: bool
 	defer if spare do delete(plan.targets, db.allocator)
 
 	for {
-		switch code := sqlite3_step(stmt); code {
+		switch code := sqlite3_step(statement); code {
 		case SQLITE_ROW:
 		case SQLITE_DONE:
 			return .None
 		case:
-			return fail(db, code, sql, loc)
+			return error_report(db, code, sql, loc)
 		}
 
 		if !planned {
-			plan, spare = plan_find(db, stmt, cached, T, loc)
+			plan, spare = plan_find(db, statement, cached, T, loc)
 			planned = true
 		}
 
 		row: T
-		row_write(stmt, plan, &row, allocator, true, loc)
+		row_write(statement, plan, &row, allocator, true, loc)
 		if _, err := append(dest, row); err != nil {
 			log.errorf("dsql: can't grow the list: %v", err, location = loc)
 			return .No_Memory
@@ -95,21 +97,21 @@ select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #ca
 
 // Runs one statement. Rows it returns, as with RETURNING, are skipped.
 exec :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> Error {
-	stmt, cached := statement(db, sql, loc) or_return
-	defer release(stmt, cached)
+	statement, cached := statement_get(db, sql, loc) or_return
+	defer statement_release(statement, cached)
 
-	bind_positional(stmt, args, loc)
-	return run(db, stmt, sql, loc)
+	bind_positional(statement, args, loc)
+	return statement_run(db, statement, sql, loc)
 }
 
 // exec with :name, @name and $name parameters taken from arg's fields: name or db tag, using
 // fields included, $outer::inner for a nested struct's field.
 named_exec :: proc(db: ^DB, sql: string, arg: any, loc := #caller_location) -> Error {
-	stmt, cached := statement(db, sql, loc) or_return
-	defer release(stmt, cached)
+	statement, cached := statement_get(db, sql, loc) or_return
+	defer statement_release(statement, cached)
 
-	bind_named(stmt, arg, loc)
-	return run(db, stmt, sql, loc)
+	bind_named(statement, arg, loc)
+	return statement_run(db, statement, sql, loc)
 }
 
 // exec, then the new row's rowid.
@@ -122,24 +124,25 @@ insert :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (i
 // It stops at the first that fails; wrap it in a transaction to keep all or none.
 exec_script :: proc(db: ^DB, sql: string, loc := #caller_location) -> Error {
 	script := strings.clone_to_cstring(sql, context.temp_allocator)
-	if code := sqlite3_exec(db.handle, script, nil, nil, nil); code != SQLITE_OK {
-		return fail(db, code, "", loc)
+	code := sqlite3_exec(db.handle, script, nil, nil, nil)
+	if code != SQLITE_OK {
+		return error_report(db, code, "", loc)
 	}
 	return .None
 }
 
 // A cursor over a query's rows, for results too big to hold at once.
 Rows :: struct {
-	db:     ^DB,
-	stmt:   ^Stmt,
-	cached: ^Cached,
-	sql:    string,
-	loc:    runtime.Source_Code_Location,
-	plan:   Plan,
-	spare:  bool,
+	db:        ^DB,
+	statement: ^Stmt,
+	cached:    ^Cached,
+	sql:       string,
+	loc:       runtime.Source_Code_Location,
+	plan:      Plan,
+	spare:     bool,
 	// Set when a step failed; rows_next stops and rows_close returns it.
-	err:    Error,
-	done:   bool,
+	err:       Error,
+	done:      bool,
 }
 
 // Starts a query to step through with rows_next and rows_scan.
@@ -153,23 +156,33 @@ Rows :: struct {
 // 	}
 // 	return rows.err
 rows_open :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (rows: Rows, err: Error) {
-	stmt, cached := statement(db, sql, loc) or_return
-	bind_positional(stmt, args, loc)
-	return Rows{db = db, stmt = stmt, cached = cached, sql = sql, loc = loc}, .None
+	statement, cached := statement_get(db, sql, loc) or_return
+	bind_positional(statement, args, loc)
+
+	rows = Rows {
+		db        = db,
+		statement = statement,
+		cached    = cached,
+		sql       = sql,
+		loc       = loc,
+	}
+	return rows, .None
 }
 
 // Moves to the next row; false at the end or when it failed (rows.err).
 rows_next :: proc(rows: ^Rows) -> bool {
-	if rows.done || rows.stmt == nil do return false
+	if rows.done || rows.statement == nil {
+		return false
+	}
 
-	switch code := sqlite3_step(rows.stmt); code {
+	switch code := sqlite3_step(rows.statement); code {
 	case SQLITE_ROW:
 		return true
 	case SQLITE_DONE:
 		rows.done = true
 	case:
 		rows.done = true
-		rows.err = fail(rows.db, code, rows.sql, rows.loc)
+		rows.err = error_report(rows.db, code, rows.sql, rows.loc)
 	}
 	return false
 }
@@ -178,19 +191,25 @@ rows_next :: proc(rows: ^Rows) -> bool {
 // rows_next: clone what you keep.
 rows_scan :: proc(rows: ^Rows, dest: ^$T, loc := #caller_location) {
 	if rows.plan.type != T {
-		if rows.spare do delete(rows.plan.targets, rows.db.allocator)
-		rows.plan, rows.spare = plan_find(rows.db, rows.stmt, rows.cached, T, loc)
+		if rows.spare {
+			delete(rows.plan.targets, rows.db.allocator)
+		}
+		rows.plan, rows.spare = plan_find(rows.db, rows.statement, rows.cached, T, loc)
 	}
-	row_write(rows.stmt, rows.plan, dest, {}, false, loc)
+
+	row_write(rows.statement, rows.plan, dest, {}, false, loc)
 }
 
 // Ends the query, returning the error a step met.
 rows_close :: proc(rows: ^Rows) -> Error {
-	if rows.stmt != nil {
-		release(rows.stmt, rows.cached)
-		if rows.spare do delete(rows.plan.targets, rows.db.allocator)
+	if rows.statement != nil {
+		statement_release(rows.statement, rows.cached)
+		if rows.spare {
+			delete(rows.plan.targets, rows.db.allocator)
+		}
 	}
-	rows.stmt = nil
+
+	rows.statement = nil
 	rows.done = true
 	return rows.err
 }
@@ -211,126 +230,153 @@ expand_in :: proc(
 	out_args: []any,
 	err: Error,
 ) {
-	b := strings.builder_make(allocator)
+	builder := strings.builder_make(allocator)
 	list := make([dynamic]any, allocator)
-	next := 0
+	next_arg_idx := 0
 
-	for i := 0; i < len(sql); i += 1 {
-		ch := sql[i]
-		switch ch {
+	for char_idx := 0; char_idx < len(sql); char_idx += 1 {
+		char := sql[char_idx]
+		switch char {
 		case '\'', '"', '`', '[':
-			closing := ']' if ch == '[' else ch
-			end := strings.index_byte(sql[i + 1:], closing)
-			stop := len(sql) if end < 0 else i + 1 + end
-			strings.write_string(&b, sql[i:min(stop + 1, len(sql))])
-			i = stop
+			closing := char
+			if char == '[' do closing = ']'
+
+			end := strings.index_byte(sql[char_idx + 1:], closing)
+			stop := len(sql)
+			if end >= 0 {
+				stop = char_idx + 1 + end
+			}
+
+			quoted_end := min(stop + 1, len(sql))
+			strings.write_string(&builder, sql[char_idx:quoted_end])
+			char_idx = stop
 			continue
 		case '-':
-			if i + 1 < len(sql) && sql[i + 1] == '-' {
-				end := strings.index_byte(sql[i:], '\n')
-				stop := len(sql) if end < 0 else i + end
-				strings.write_string(&b, sql[i:stop])
-				i = stop - 1
+			if char_idx + 1 < len(sql) && sql[char_idx + 1] == '-' {
+				end := strings.index_byte(sql[char_idx:], '\n')
+				stop := len(sql)
+				if end >= 0 {
+					stop = char_idx + end
+				}
+
+				strings.write_string(&builder, sql[char_idx:stop])
+				char_idx = stop - 1
 				continue
 			}
 		case '/':
-			if i + 1 < len(sql) && sql[i + 1] == '*' {
-				end := strings.index(sql[i + 2:], "*/")
-				stop := len(sql) if end < 0 else i + 2 + end + 2
-				strings.write_string(&b, sql[i:stop])
-				i = stop - 1
+			if char_idx + 1 < len(sql) && sql[char_idx + 1] == '*' {
+				end := strings.index(sql[char_idx + 2:], "*/")
+				stop := len(sql)
+				if end >= 0 {
+					stop = char_idx + 2 + end + 2
+				}
+
+				strings.write_string(&builder, sql[char_idx:stop])
+				char_idx = stop - 1
 				continue
 			}
 		case ':', '@', '$':
-			if i + 1 < len(sql) && is_name_start(sql[i + 1]) do bug(loc, "dsql: expand_in takes ? parameters, not %c names", ch)
+			if char_idx + 1 < len(sql) && char_is_name_start(sql[char_idx + 1]) {
+				bug(loc, "dsql: expand_in takes ? parameters, not %c names", char)
+			}
 		case '?':
-			if i + 1 < len(sql) && sql[i + 1] >= '0' && sql[i + 1] <= '9' {
+			if char_idx + 1 < len(sql) && sql[char_idx + 1] >= '0' && sql[char_idx + 1] <= '9' {
 				bug(loc, "dsql: expand_in can't renumber ?NNN; use plain ?")
 			}
-			if next >= len(args) do bug(loc, "dsql: the SQL takes more than %d arguments", len(args))
+			if next_arg_idx >= len(args) {
+				bug(loc, "dsql: the SQL takes more than %d arguments", len(args))
+			}
 
-			arg := args[next]
-			next += 1
+			arg := args[next_arg_idx]
+			next_arg_idx += 1
 
-			items, count, elem, is_list := list_of(arg)
+			items, item_count, item_type, is_list := list_items(arg)
 			if !is_list {
-				strings.write_byte(&b, '?')
+				strings.write_byte(&builder, '?')
 				append(&list, value_copy(arg, allocator))
 				continue
 			}
 
-			if count == 0 do return "", nil, .Empty_List
+			if item_count == 0 do return "", nil, .Empty_List
 
-			for item in 0 ..< count {
-				if item > 0 do strings.write_string(&b, ", ")
-				strings.write_byte(&b, '?')
-				append(&list, any{rawptr(uintptr(items) + uintptr(item * elem.size)), elem.id})
+			for item_idx in 0 ..< item_count {
+				if item_idx > 0 {
+					strings.write_string(&builder, ", ")
+				}
+				strings.write_byte(&builder, '?')
+
+				item_ptr := rawptr(uintptr(items) + uintptr(item_idx * item_type.size))
+				append(&list, any{item_ptr, item_type.id})
 			}
 			continue
 		}
-		strings.write_byte(&b, ch)
+		strings.write_byte(&builder, char)
 	}
 
-	if next != len(args) do bug(loc, "dsql: the SQL takes %d arguments but got %d", next, len(args))
+	if next_arg_idx != len(args) {
+		bug(loc, "dsql: the SQL takes %d arguments but got %d", next_arg_idx, len(args))
+	}
 
 	// Each any points at a copy or into the caller's lists, never at args itself.
 	out_args = transmute([]any)runtime.Raw_Slice{raw_data(list), len(list)}
-	return strings.to_string(b), out_args, .None
+	return strings.to_string(builder), out_args, .None
 }
 
 // An argument's value may live only as long as the call; keep a copy.
 @(private = "file")
 value_copy :: proc(value: any, allocator: runtime.Allocator) -> any {
-	if value.id == nil || value.data == nil do return value
+	if value.id == nil || value.data == nil {
+		return value
+	}
 
-	size := type_info_of(value.id).size
-	data, _ := runtime.mem_alloc_non_zeroed(size, type_info_of(value.id).align, allocator)
-	runtime.mem_copy_non_overlapping(raw_data(data), value.data, size)
+	type_info := type_info_of(value.id)
+	data, _ := runtime.mem_alloc_non_zeroed(type_info.size, type_info.align, allocator)
+	runtime.mem_copy_non_overlapping(raw_data(data), value.data, type_info.size)
 	return any{raw_data(data), value.id}
 }
 
 @(private = "file")
-is_name_start :: proc(ch: u8) -> bool {
-	return ch == '_' || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+char_is_name_start :: proc(char: u8) -> bool {
+	return char == '_' || (char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z')
 }
 
 @(private = "file")
-read_one :: proc(
+row_read :: proc(
 	db: ^DB,
-	stmt: ^Stmt,
+	statement: ^Stmt,
 	cached: ^Cached,
 	dest: ^$T,
 	sql: string,
 	allocator: runtime.Allocator,
 	loc: runtime.Source_Code_Location,
 ) -> Error {
-	switch code := sqlite3_step(stmt); code {
+	switch code := sqlite3_step(statement); code {
 	case SQLITE_ROW:
 	case SQLITE_DONE:
 		return .No_Rows
 	case:
-		return fail(db, code, sql, loc)
+		return error_report(db, code, sql, loc)
 	}
 
-	plan, spare := plan_find(db, stmt, cached, T, loc)
+	plan, spare := plan_find(db, statement, cached, T, loc)
 	defer if spare do delete(plan.targets, db.allocator)
 
 	// Into a copy, so a panic halfway leaves dest whole.
 	row := dest^
-	row_write(stmt, plan, &row, allocator, true, loc)
+	row_write(statement, plan, &row, allocator, true, loc)
 	dest^ = row
 	return .None
 }
 
 @(private = "file")
-run :: proc(db: ^DB, stmt: ^Stmt, sql: string, loc: runtime.Source_Code_Location) -> Error {
+statement_run :: proc(db: ^DB, statement: ^Stmt, sql: string, loc: runtime.Source_Code_Location) -> Error {
 	for {
-		switch code := sqlite3_step(stmt); code {
+		switch code := sqlite3_step(statement); code {
 		case SQLITE_ROW:
 		case SQLITE_DONE:
 			return .None
 		case:
-			return fail(db, code, sql, loc)
+			return error_report(db, code, sql, loc)
 		}
 	}
 }

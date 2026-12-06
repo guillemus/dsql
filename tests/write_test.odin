@@ -121,7 +121,8 @@ named_get_reads_back_an_insert :: proc(t: ^testing.T) {
 
 	parent: Maybe(i64)
 	expect_ok(t, dsql.get(db, &parent, `SELECT parent FROM frames WHERE id = 4`))
-	testing.expect_value(t, parent.? or_else 0, 2)
+	parent_id := parent.? or_else 0
+	testing.expect_value(t, parent_id, 2)
 }
 
 @(test)
@@ -176,27 +177,38 @@ every_kind_of_argument_binds :: proc(t: ^testing.T) {
 		),
 	)
 
+	kind := row.kind.? or_else -1
+	yes := row.yes.? or_else -1
+	id := row.id.? or_else -1
+	small_value := row.small.? or_else -1
 	testing.expect_value(t, row.null_value, nil)
 	testing.expect_value(t, row.none, nil)
-	testing.expect_value(t, row.kind.? or_else -1, 1)
-	testing.expect_value(t, row.yes.? or_else -1, 1)
-	testing.expect_value(t, row.id.? or_else -1, 42)
-	testing.expect_value(t, row.small.? or_else -1, 65535)
+	testing.expect_value(t, kind, 1)
+	testing.expect_value(t, yes, 1)
+	testing.expect_value(t, id, 42)
+	testing.expect_value(t, small_value, 65535)
 	testing.expect_value(t, row.wide, 0.5)
-	testing.expect_value(t, row.empty.? or_else "null", "")
-	testing.expect_value(t, row.some.? or_else "null", "maybe")
-	testing.expect_value(t, row.name.? or_else "null", "cstring")
-	testing.expect_value(t, row.nul.? or_else "null", "a\x00b")
+
+	empty := row.empty.? or_else "null"
+	some_text := row.some.? or_else "null"
+	name_text := row.name.? or_else "null"
+	nul := row.nul.? or_else "null"
+	testing.expect_value(t, empty, "")
+	testing.expect_value(t, some_text, "maybe")
+	testing.expect_value(t, name_text, "cstring")
+	testing.expect_value(t, nul, "a\x00b")
 
 	empty_blob, has_empty := row.empty_blob.?
 	testing.expect(t, has_empty)
 	testing.expect_value(t, len(empty_blob), 0)
 
 	stored := row.binary.? or_else nil
+	grown_bytes := row.grown.? or_else nil
+	blob := row.blob.? or_else nil
 	testing.expect_value(t, len(stored), 4)
 	testing.expect_value(t, stored[3], 0)
-	testing.expect_value(t, len(row.grown.? or_else nil), 2)
-	testing.expect_value(t, (row.blob.? or_else nil)[0], 7)
+	testing.expect_value(t, len(grown_bytes), 2)
+	testing.expect_value(t, blob[0], 7)
 }
 
 @(test)

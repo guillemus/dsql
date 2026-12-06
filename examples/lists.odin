@@ -18,6 +18,7 @@ lists :: proc(db: ^dsql.DB) -> dsql.Error {
 
 	// IN () isn't SQL, so expand_in refuses an empty list: check first.
 	if len(ids) == 0 do return .None
+
 	sql, args = dsql.expand_in(`UPDATE frames SET y = y + 10 WHERE id IN (?)`, ids[:]) or_return
 	dsql.exec(db, sql, ..args) or_return
 	fmt.printfln("moved %d frames", dsql.changes(db))

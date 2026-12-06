@@ -10,7 +10,7 @@ a_missing_parent_is_foreign_key :: proc(t: ^testing.T) {
 
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	err := dsql.exec(db, `INSERT INTO pages (project, name) VALUES (?, ?)`, 99, "Orphan")
 	testing.expect_value(t, err, dsql.Error.Foreign_Key)
@@ -25,7 +25,7 @@ constraint_failures_have_their_kind :: proc(t: ^testing.T) {
 
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	cases := [?]struct {
 		sql:     string,
@@ -44,9 +44,9 @@ constraint_failures_have_their_kind :: proc(t: ^testing.T) {
 		},
 	}
 
-	for c in cases {
-		testing.expect_value(t, dsql.exec(db, c.sql, c.arg), c.want)
-		testing.expect_value(t, dsql.error_message(db), c.message)
+	for test_case in cases {
+		testing.expect_value(t, dsql.exec(db, test_case.sql, test_case.arg), test_case.want)
+		testing.expect_value(t, dsql.error_message(db), test_case.message)
 	}
 	testing.expect_value(t, len(captured.lines), 0)
 
@@ -61,7 +61,7 @@ no_rows_is_returned_not_logged :: proc(t: ^testing.T) {
 
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	name: string
 	testing.expect_value(t, dsql.get(db, &name, `SELECT name FROM projects WHERE id = ?`, 99), dsql.Error.No_Rows)
@@ -88,7 +88,7 @@ a_locked_database_fails_and_recovers :: proc(t: ^testing.T) {
 	{
 		captured: Log
 		defer log_destroy(&captured)
-		context.logger = capture(&captured)
+		context.logger = log_capture(&captured)
 		testing.expect_value(t, dsql.exec(other, `INSERT INTO n VALUES (2)`), dsql.Error.Busy)
 		expect_logged(t, &captured, "database is locked")
 	}
@@ -116,7 +116,7 @@ a_read_only_connection_refuses_writes :: proc(t: ^testing.T) {
 
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	testing.expect_value(t, dsql.exec(reader, `INSERT INTO n VALUES (2)`), dsql.Error.Read_Only)
 	expect_logged(t, &captured, "attempt to write a readonly database")
@@ -130,7 +130,7 @@ a_read_only_connection_refuses_writes :: proc(t: ^testing.T) {
 opening_a_missing_folder_fails :: proc(t: ^testing.T) {
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	db, err := dsql.open("build/test-db/missing/folder/x.db")
 	testing.expect_value(t, err, dsql.Error.IO)
@@ -145,7 +145,7 @@ a_failing_script_returns_its_error :: proc(t: ^testing.T) {
 
 	captured: Log
 	defer log_destroy(&captured)
-	context.logger = capture(&captured)
+	context.logger = log_capture(&captured)
 
 	err := dsql.exec_script(db, `INSERT INTO kv VALUES ('x', 1); INSERT INTO kv VALUES ('x', 2);`)
 	testing.expect_value(t, err, dsql.Error.Unique)

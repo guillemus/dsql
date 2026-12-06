@@ -93,7 +93,10 @@ expect_ok :: proc(t: ^testing.T, err: dsql.Error, loc := #caller_location) -> bo
 file_path :: proc(name: string) -> string {
 	os.make_directory_all("build/test-db")
 	path := fmt.tprintf("build/test-db/%s.db", name)
-	for suffix in ([]string{"", "-wal", "-shm"}) do os.remove(strings.concatenate({path, suffix}, context.temp_allocator))
+	for suffix in ([]string{"", "-wal", "-shm"}) {
+		file := strings.concatenate({path, suffix}, context.temp_allocator)
+		os.remove(file)
+	}
 	return path
 }
 
@@ -107,12 +110,12 @@ Logged :: struct {
 	file: string,
 }
 
-capture :: proc(captured: ^Log) -> log.Logger {
-	return log.Logger{procedure = capture_proc, data = captured, lowest_level = .Debug}
+log_capture :: proc(captured: ^Log) -> log.Logger {
+	return log.Logger{procedure = log_capture_proc, data = captured, lowest_level = .Debug}
 }
 
 @(private = "file")
-capture_proc :: proc(
+log_capture_proc :: proc(
 	data: rawptr,
 	level: log.Level,
 	text: string,
@@ -120,7 +123,8 @@ capture_proc :: proc(
 	location := #caller_location,
 ) {
 	captured := (^Log)(data)
-	append(&captured.lines, Logged{strings.clone(text), strings.clone(location.file_path)})
+	line := Logged{strings.clone(text), strings.clone(location.file_path)}
+	append(&captured.lines, line)
 }
 
 log_destroy :: proc(captured: ^Log) {
@@ -133,7 +137,16 @@ log_destroy :: proc(captured: ^Log) {
 
 // The one line logged holds text and points at this test file.
 expect_logged :: proc(t: ^testing.T, captured: ^Log, text: string, loc := #caller_location) {
-	if !testing.expectf(t, len(captured.lines) == 1, "logged %d lines, want 1: %v", len(captured.lines), captured.lines, loc = loc) do return
+	line_count := len(captured.lines)
+	logged_one := testing.expectf(
+		t,
+		line_count == 1,
+		"logged %d lines, want 1: %v",
+		line_count,
+		captured.lines,
+		loc = loc,
+	)
+	if !logged_one do return
 
 	line := captured.lines[0]
 	testing.expectf(t, strings.contains(line.text, text), "logged %q, want it to hold %q", line.text, text, loc = loc)

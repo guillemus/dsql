@@ -8,7 +8,9 @@ transactions :: proc(db: ^dsql.DB) -> dsql.Error {
 	dsql.get(db, &before, `SELECT count(*) FROM frames WHERE page = 1`) or_return
 
 	// Moving to a page that doesn't exist fails halfway, and nothing moves.
-	if err := move_frames(db, from = 1, to = 99); err != .None do fmt.println("  the move rolled back:", err)
+	err := move_frames(db, from = 1, to = 99)
+	if err != .None do fmt.println("  the move rolled back:", err)
+
 	after: int
 	dsql.get(db, &after, `SELECT count(*) FROM frames WHERE page = 1`) or_return
 	fmt.printfln("  page 1 still has %d of %d frames", after, before)

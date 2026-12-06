@@ -14,7 +14,9 @@ structs :: proc(db: ^dsql.DB) -> dsql.Error {
 			coalesce(cam_x, 0) AS "camera.x", coalesce(cam_y, 0) AS "camera.y", coalesce(zoom, 1) AS "camera.zoom"
 		FROM pages ORDER BY position`,
 	) or_return
-	for p in pages do fmt.printfln("  %s at %v", p.name, p.camera)
+	for page in pages {
+		fmt.printfln("  %s at %v", page.name, page.camera)
+	}
 
 	// Or keep the NULL with Maybe fields, and the db tag names the column.
 	Page_Camera :: struct {

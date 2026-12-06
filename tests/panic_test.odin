@@ -32,8 +32,8 @@ panics_on_text_into_an_integer :: proc(t: ^testing.T) {
 	db := memory_db(t)
 	testing.expect_assert_message(t, `dsql: column "name" holds TEXT but the destination is i64`)
 
-	n: i64
-	dsql.get(db, &n, `SELECT name FROM pages WHERE id = 1`)
+	number: i64
+	dsql.get(db, &number, `SELECT name FROM pages WHERE id = 1`)
 }
 
 @(test)
@@ -141,8 +141,8 @@ panics_on_two_columns_into_one_value :: proc(t: ^testing.T) {
 	db := memory_db(t)
 	testing.expect_assert_message(t, "dsql: a i64 takes one column but the query returns 2")
 
-	n: i64
-	dsql.get(db, &n, `SELECT 1, 2`)
+	number: i64
+	dsql.get(db, &number, `SELECT 1, 2`)
 }
 
 @(test)

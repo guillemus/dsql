@@ -67,7 +67,8 @@ get_reads_single_values :: proc(t: ^testing.T) {
 	expect_ok(t, dsql.get(db, &theme, `SELECT theme FROM projects WHERE id = 2`))
 	testing.expect_value(t, theme, nil)
 	expect_ok(t, dsql.get(db, &theme, `SELECT theme FROM projects WHERE id = 1`))
-	testing.expect_value(t, theme.? or_else 0, 7)
+	theme_id := theme.? or_else 0
+	testing.expect_value(t, theme_id, 7)
 
 	small: u8
 	expect_ok(t, dsql.get(db, &small, `SELECT 255`))
@@ -119,10 +120,13 @@ select_appends_every_row :: proc(t: ^testing.T) {
 	}
 	expect_ok(t, dsql.select(db, &frames, query))
 
-	if !testing.expect_value(t, len(frames), 3) do return
+	has_three := testing.expect_value(t, len(frames), 3)
+	if !has_three do return
+
+	second_parent := frames[1].parent.? or_else 0
 	testing.expect_value(t, frames[0].name, "Header")
 	testing.expect_value(t, frames[0].parent, nil)
-	testing.expect_value(t, frames[1].parent.? or_else 0, 1)
+	testing.expect_value(t, second_parent, 1)
 	testing.expect_value(t, frames[2].x, 1.5)
 	testing.expect_value(t, frames[2].kind, "design")
 
@@ -212,8 +216,9 @@ using_fields_read_as_the_outer_structs :: proc(t: ^testing.T) {
 	defer delete(placed.name)
 	defer delete(placed.kind)
 
+	parent := placed.parent.? or_else 0
 	testing.expect_value(t, placed.name, "Logo")
-	testing.expect_value(t, placed.parent.? or_else 0, 1)
+	testing.expect_value(t, parent, 1)
 	testing.expect_value(t, placed.project, 1)
 }
 
@@ -246,11 +251,14 @@ maybe_tells_null_from_empty :: proc(t: ^testing.T) {
 
 	rows: [dynamic]Deps
 	defer {
-		for row in rows do if deps, ok := row.deps.?; ok do delete(deps)
+		for row in rows {
+			if deps, has_deps := row.deps.?; has_deps do delete(deps)
+		}
 		delete(rows)
 	}
 	expect_ok(t, dsql.select(db, &rows, `SELECT id, deps FROM frames ORDER BY id`))
-	if !testing.expect_value(t, len(rows), 3) do return
+	has_three := testing.expect_value(t, len(rows), 3)
+	if !has_three do return
 
 	first, has_first := rows[0].deps.?
 	testing.expect(t, has_first)
@@ -267,7 +275,8 @@ maybe_tells_null_from_empty :: proc(t: ^testing.T) {
 
 	text: Maybe(string)
 	expect_ok(t, dsql.get(db, &text, `SELECT ''`))
-	testing.expect_value(t, text.? or_else "null", "")
+	empty_text := text.? or_else "null"
+	testing.expect_value(t, empty_text, "")
 	expect_ok(t, dsql.get(db, &text, `SELECT NULL`))
 	testing.expect_value(t, text, nil)
 }
@@ -347,7 +356,9 @@ rows_steps_through_without_copying :: proc(t: ^testing.T) {
 		for dsql.rows_next(&rows) {
 			dsql.rows_scan(&rows, &frame)
 			// Valid until the next row, so keep a copy outside the tracked allocator.
-			if count < len(html) do html[count] = strings.clone(frame.html, context.temp_allocator)
+			if count < len(html) {
+				html[count] = strings.clone(frame.html, context.temp_allocator)
+			}
 			count += 1
 		}
 	}

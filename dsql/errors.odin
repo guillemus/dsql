@@ -41,8 +41,8 @@ error_message :: proc(db: ^DB) -> string {
 
 // Turns a failed result code into an Error, logging it when it's the machine's.
 @(private)
-fail :: proc(db: ^DB, code: c.int, sql: string, loc: runtime.Source_Code_Location) -> Error {
-	err := error_of(code)
+error_report :: proc(db: ^DB, code: c.int, sql: string, loc: runtime.Source_Code_Location) -> Error {
+	err := error_from_code(code)
 	if err >= .Busy {
 		if sql == "" {
 			log.errorf("dsql: %s", sqlite3_errmsg(db.handle), location = loc)
@@ -54,7 +54,7 @@ fail :: proc(db: ^DB, code: c.int, sql: string, loc: runtime.Source_Code_Locatio
 }
 
 @(private)
-error_of :: proc(code: c.int) -> Error {
+error_from_code :: proc(code: c.int) -> Error {
 	switch code {
 	case SQLITE_CONSTRAINT_UNIQUE, SQLITE_CONSTRAINT_PRIMARYKEY:
 		return .Unique

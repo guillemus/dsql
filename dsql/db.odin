@@ -11,7 +11,7 @@ import "core:strings"
 DB :: struct {
 	handle:     ^Sqlite,
 	allocator:  runtime.Allocator,
-	stmts:      map[string]^Cached,
+	statements: map[string]^Cached,
 	cache_size: int,
 	clock:      u64,
 	// How many statements were compiled, cached or not.
@@ -21,7 +21,7 @@ DB :: struct {
 @(private)
 Cached :: struct {
 	sql:       string,
-	stmt:      ^Stmt,
+	statement: ^Stmt,
 	last_used: u64,
 	plans:     [dynamic]Plan,
 }
@@ -39,13 +39,16 @@ open :: proc(
 	db: ^DB,
 	err: Error,
 ) {
-	flags: c.int = SQLITE_OPEN_READONLY if read_only else SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+	flags: c.int = SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
+	if read_only do flags = SQLITE_OPEN_READONLY
+
 	handle: ^Sqlite
-	file := strings.clone_to_cstring(path, context.temp_allocator)
-	if code := sqlite3_open_v2(file, &handle, flags | SQLITE_OPEN_URI, nil); code != SQLITE_OK {
+	path_cstring := strings.clone_to_cstring(path, context.temp_allocator)
+	code := sqlite3_open_v2(path_cstring, &handle, flags | SQLITE_OPEN_URI, nil)
+	if code != SQLITE_OK {
 		log.errorf("dsql: can't open %s: %s", path, sqlite3_errmsg(handle), location = loc)
 		sqlite3_close_v2(handle)
-		return nil, error_of(code)
+		return nil, error_from_code(code)
 	}
 
 	sqlite3_extended_result_codes(handle, 1)
@@ -57,7 +60,7 @@ open :: proc(
 	db = new(DB, allocator)
 	db.handle = handle
 	db.allocator = allocator
-	db.stmts = make(map[string]^Cached, allocator)
+	db.statements = make(map[string]^Cached, allocator)
 	db.cache_size = cache_size
 	return db, .None
 }
@@ -66,12 +69,13 @@ open :: proc(
 close :: proc(db: ^DB, loc := #caller_location) -> Error {
 	if db == nil do return .None
 
-	for _, entry in db.stmts do cached_free(db, entry)
-	delete(db.stmts)
+	for _, entry in db.statements do cached_free(db, entry)
+	delete(db.statements)
 
 	err := Error.None
-	if code := sqlite3_close(db.handle); code != SQLITE_OK {
-		err = fail(db, code, "", loc)
+	code := sqlite3_close(db.handle)
+	if code != SQLITE_OK {
+		err = error_report(db, code, "", loc)
 		sqlite3_close_v2(db.handle)
 	}
 
@@ -86,103 +90,120 @@ changes :: proc(db: ^DB) -> int {
 
 // Compiled statements kept for reuse.
 cached_count :: proc(db: ^DB) -> int {
-	return len(db.stmts)
+	return len(db.statements)
 }
 
 // The kept statement for sql, compiling it the first time. While the kept one is stepping
 // (a cursor still open on it), a spare is compiled and cached is nil.
 @(private)
-statement :: proc(
+statement_get :: proc(
 	db: ^DB,
 	sql: string,
 	loc: runtime.Source_Code_Location,
 ) -> (
-	stmt: ^Stmt,
+	statement: ^Stmt,
 	cached: ^Cached,
 	err: Error,
 ) {
 	db.clock += 1
 
-	if entry, found := db.stmts[sql]; found {
-		if sqlite3_stmt_busy(entry.stmt) == 0 {
+	if entry, found := db.statements[sql]; found {
+		if sqlite3_stmt_busy(entry.statement) == 0 {
 			entry.last_used = db.clock
-			return entry.stmt, entry, .None
+			return entry.statement, entry, .None
 		}
 
-		stmt = prepare(db, sql, 0, loc) or_return
-		return stmt, nil, .None
+		statement = statement_prepare(db, sql, 0, loc) or_return
+		return statement, nil, .None
 	}
 
 	if db.cache_size <= 0 {
-		stmt = prepare(db, sql, 0, loc) or_return
-		return stmt, nil, .None
+		statement = statement_prepare(db, sql, 0, loc) or_return
+		return statement, nil, .None
 	}
 
-	stmt = prepare(db, sql, SQLITE_PREPARE_PERSISTENT, loc) or_return
-	if len(db.stmts) >= db.cache_size do evict_oldest(db)
+	statement = statement_prepare(db, sql, SQLITE_PREPARE_PERSISTENT, loc) or_return
+	if len(db.statements) >= db.cache_size {
+		cached_evict_oldest(db)
+	}
 
 	entry := new(Cached, db.allocator)
 	entry.sql = strings.clone(sql, db.allocator)
-	entry.stmt = stmt
+	entry.statement = statement
 	entry.last_used = db.clock
 	entry.plans = make([dynamic]Plan, db.allocator)
-	db.stmts[entry.sql] = entry
-	return stmt, entry, .None
+	db.statements[entry.sql] = entry
+	return statement, entry, .None
 }
 
 @(private)
-prepare :: proc(db: ^DB, sql: string, flags: c.uint, loc: runtime.Source_Code_Location) -> (stmt: ^Stmt, err: Error) {
+statement_prepare :: proc(
+	db: ^DB,
+	sql: string,
+	flags: c.uint,
+	loc: runtime.Source_Code_Location,
+) -> (
+	statement: ^Stmt,
+	err: Error,
+) {
 	if len(sql) == 0 do bug(loc, "dsql: the SQL is empty")
 
 	tail: [^]u8
-	result := sqlite3_prepare_v3(db.handle, raw_data(sql), c.int(len(sql)), flags, &stmt, &tail)
-	if result != SQLITE_OK {
+	code := sqlite3_prepare_v3(db.handle, raw_data(sql), c.int(len(sql)), flags, &statement, &tail)
+	if code != SQLITE_OK {
 		// SQLITE_ERROR is the SQL itself: a typo, a table or column that doesn't exist.
-		if result & 0xff == SQLITE_ERROR do bug(loc, "dsql: %s\n%s", sqlite3_errmsg(db.handle), sql)
-		return nil, fail(db, result, sql, loc)
+		if code & 0xff == SQLITE_ERROR {
+			bug(loc, "dsql: %s\n%s", sqlite3_errmsg(db.handle), sql)
+		}
+		return nil, error_report(db, code, sql, loc)
 	}
 
-	if stmt == nil do bug(loc, "dsql: the SQL holds no statement\n%s", sql)
+	if statement == nil do bug(loc, "dsql: the SQL holds no statement\n%s", sql)
 
 	db.prepares += 1
-	used := int(uintptr(tail) - uintptr(raw_data(sql)))
-	if strings.trim_space(sql[used:]) != "" {
-		sqlite3_finalize(stmt)
+	used_len := int(uintptr(tail) - uintptr(raw_data(sql)))
+	if strings.trim_space(sql[used_len:]) != "" {
+		sqlite3_finalize(statement)
 		bug(loc, "dsql: one statement per call; run several with exec_script\n%s", sql)
 	}
 
-	return stmt, .None
+	return statement, .None
 }
 
 // Rewinds a kept statement for its next use, or frees a spare.
 @(private)
-release :: proc(stmt: ^Stmt, cached: ^Cached) {
+statement_release :: proc(statement: ^Stmt, cached: ^Cached) {
 	if cached != nil {
-		sqlite3_reset(stmt)
-		sqlite3_clear_bindings(stmt)
+		sqlite3_reset(statement)
+		sqlite3_clear_bindings(statement)
 	} else {
-		sqlite3_finalize(stmt)
+		sqlite3_finalize(statement)
 	}
 }
 
 @(private)
-evict_oldest :: proc(db: ^DB) {
+cached_evict_oldest :: proc(db: ^DB) {
 	oldest: ^Cached
-	for _, entry in db.stmts {
-		if sqlite3_stmt_busy(entry.stmt) != 0 do continue
-		if oldest == nil || entry.last_used < oldest.last_used do oldest = entry
+	for _, entry in db.statements {
+		if sqlite3_stmt_busy(entry.statement) != 0 do continue
+
+		if oldest == nil || entry.last_used < oldest.last_used {
+			oldest = entry
+		}
 	}
 
 	if oldest == nil do return
 
-	delete_key(&db.stmts, oldest.sql)
+	delete_key(&db.statements, oldest.sql)
 	cached_free(db, oldest)
 }
 
 @(private)
 cached_free :: proc(db: ^DB, entry: ^Cached) {
-	sqlite3_finalize(entry.stmt)
-	for plan in entry.plans do delete(plan.targets, db.allocator)
+	sqlite3_finalize(entry.statement)
+	for plan in entry.plans {
+		delete(plan.targets, db.allocator)
+	}
 	delete(entry.plans)
 	delete(entry.sql, db.allocator)
 	free(entry, db.allocator)
