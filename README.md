@@ -43,6 +43,10 @@ Odin rejects absolute paths here.
 | `exec_script` | Runs several statements, such as a migration |
 | `expand_in` | Turns `IN (?)` with a slice into `IN (?, ?, ?)` |
 | `changes` | Rows changed by the last write |
+| `blob_read` | Reads the head of a big text or blob cell without loading the rest |
+| `busy_timeout_set` | How long a call waits for another connection's lock |
+| `transaction_active` | True between a `BEGIN` and its end |
+| `thread_safe` | Whether the linked SQLite allows a connection per thread |
 | `error_message` | SQLite's message for the last failure |
 
 ## Rules

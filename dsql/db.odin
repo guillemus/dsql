@@ -83,3 +83,18 @@ changes :: proc(db: ^DB) -> int {
 cached_count :: proc(db: ^DB) -> int {
 	return len(db.statements)
 }
+
+// How long a call waits for another connection's lock before it returns .Busy; 0 doesn't wait.
+busy_timeout_set :: proc(db: ^DB, ms: int) {
+	sqlite3_busy_timeout(db.handle, c.int(ms))
+}
+
+// True between a BEGIN and its COMMIT or ROLLBACK.
+transaction_active :: proc(db: ^DB) -> bool {
+	return sqlite3_get_autocommit(db.handle) == 0
+}
+
+// Whether the linked SQLite lets each thread use a connection of its own.
+thread_safe :: proc() -> bool {
+	return sqlite3_threadsafe() != 0
+}

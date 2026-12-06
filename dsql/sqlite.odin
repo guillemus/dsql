@@ -10,6 +10,7 @@ foreign import sqlite {SQLITE_LIB}
 
 Sqlite :: struct {}
 Stmt :: struct {}
+Blob :: struct {}
 
 SQLITE_OK :: 0
 SQLITE_ERROR :: 1
@@ -63,6 +64,13 @@ foreign sqlite {
 	sqlite3_free :: proc(p: rawptr) ---
 	sqlite3_last_insert_rowid :: proc(db: ^Sqlite) -> i64 ---
 	sqlite3_changes64 :: proc(db: ^Sqlite) -> i64 ---
+	sqlite3_get_autocommit :: proc(db: ^Sqlite) -> c.int ---
+	sqlite3_threadsafe :: proc() -> c.int ---
+
+	sqlite3_blob_open :: proc(db: ^Sqlite, schema, table, column: cstring, row: i64, flags: c.int, blob: ^^Blob) -> c.int ---
+	sqlite3_blob_bytes :: proc(blob: ^Blob) -> c.int ---
+	sqlite3_blob_read :: proc(blob: ^Blob, data: rawptr, n: c.int, offset: c.int) -> c.int ---
+	sqlite3_blob_close :: proc(blob: ^Blob) -> c.int ---
 
 	sqlite3_prepare_v3 :: proc(db: ^Sqlite, sql: [^]u8, n: c.int, flags: c.uint, stmt: ^^Stmt, tail: ^[^]u8) -> c.int ---
 	sqlite3_step :: proc(s: ^Stmt) -> c.int ---
