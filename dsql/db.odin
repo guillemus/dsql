@@ -37,15 +37,15 @@ open :: proc(
 	loc := #caller_location,
 ) -> (
 	db: ^DB,
-	ok: bool,
+	err: Error,
 ) {
 	flags: c.int = SQLITE_OPEN_READONLY if read_only else SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE
 	handle: ^Sqlite
 	file := strings.clone_to_cstring(path, context.temp_allocator)
-	if sqlite3_open_v2(file, &handle, flags | SQLITE_OPEN_URI, nil) != SQLITE_OK {
+	if code := sqlite3_open_v2(file, &handle, flags | SQLITE_OPEN_URI, nil); code != SQLITE_OK {
 		log.errorf("dsql: can't open %s: %s", path, sqlite3_errmsg(handle), location = loc)
 		sqlite3_close_v2(handle)
-		return nil, false
+		return nil, error_of(code)
 	}
 
 	sqlite3_extended_result_codes(handle, 1)
@@ -59,25 +59,24 @@ open :: proc(
 	db.allocator = allocator
 	db.stmts = make(map[string]^Cached, allocator)
 	db.cache_size = cache_size
-	return db, true
+	return db, .None
 }
 
 // Finalizes the cached statements and closes the connection. Close every Rows first.
-close :: proc(db: ^DB, loc := #caller_location) -> bool {
-	if db == nil do return true
+close :: proc(db: ^DB, loc := #caller_location) -> Error {
+	if db == nil do return .None
 
 	for _, entry in db.stmts do cached_free(db, entry)
 	delete(db.stmts)
 
-	ok := true
-	if sqlite3_close(db.handle) != SQLITE_OK {
-		log.errorf("dsql: can't close: %s", sqlite3_errmsg(db.handle), location = loc)
+	err := Error.None
+	if code := sqlite3_close(db.handle); code != SQLITE_OK {
+		err = fail(db, code, "", loc)
 		sqlite3_close_v2(db.handle)
-		ok = false
 	}
 
 	free(db, db.allocator)
-	return ok
+	return err
 }
 
 // Rows the last INSERT, UPDATE or DELETE changed.
@@ -100,23 +99,23 @@ statement :: proc(
 ) -> (
 	stmt: ^Stmt,
 	cached: ^Cached,
-	ok: bool,
+	err: Error,
 ) {
 	db.clock += 1
 
 	if entry, found := db.stmts[sql]; found {
 		if sqlite3_stmt_busy(entry.stmt) == 0 {
 			entry.last_used = db.clock
-			return entry.stmt, entry, true
+			return entry.stmt, entry, .None
 		}
 
 		stmt = prepare(db, sql, 0, loc) or_return
-		return stmt, nil, true
+		return stmt, nil, .None
 	}
 
 	if db.cache_size <= 0 {
 		stmt = prepare(db, sql, 0, loc) or_return
-		return stmt, nil, true
+		return stmt, nil, .None
 	}
 
 	stmt = prepare(db, sql, SQLITE_PREPARE_PERSISTENT, loc) or_return
@@ -128,11 +127,11 @@ statement :: proc(
 	entry.last_used = db.clock
 	entry.plans = make([dynamic]Plan, db.allocator)
 	db.stmts[entry.sql] = entry
-	return stmt, entry, true
+	return stmt, entry, .None
 }
 
 @(private)
-prepare :: proc(db: ^DB, sql: string, flags: c.uint, loc: runtime.Source_Code_Location) -> (stmt: ^Stmt, ok: bool) {
+prepare :: proc(db: ^DB, sql: string, flags: c.uint, loc: runtime.Source_Code_Location) -> (stmt: ^Stmt, err: Error) {
 	if len(sql) == 0 do bug(loc, "dsql: the SQL is empty")
 
 	tail: [^]u8
@@ -140,7 +139,7 @@ prepare :: proc(db: ^DB, sql: string, flags: c.uint, loc: runtime.Source_Code_Lo
 	if result != SQLITE_OK {
 		// SQLITE_ERROR is the SQL itself: a typo, a table or column that doesn't exist.
 		if result & 0xff == SQLITE_ERROR do bug(loc, "dsql: %s\n%s", sqlite3_errmsg(db.handle), sql)
-		return nil, fail(db, sql, loc)
+		return nil, fail(db, result, sql, loc)
 	}
 
 	if stmt == nil do bug(loc, "dsql: the SQL holds no statement\n%s", sql)
@@ -152,7 +151,7 @@ prepare :: proc(db: ^DB, sql: string, flags: c.uint, loc: runtime.Source_Code_Lo
 		bug(loc, "dsql: one statement per call; run several with exec_script\n%s", sql)
 	}
 
-	return stmt, true
+	return stmt, .None
 }
 
 // Rewinds a kept statement for its next use, or frees a spare.
@@ -187,13 +186,6 @@ cached_free :: proc(db: ^DB, entry: ^Cached) {
 	delete(entry.plans)
 	delete(entry.sql, db.allocator)
 	free(entry, db.allocator)
-}
-
-// Logs SQLite's last error with the SQL and the caller, and returns false.
-@(private)
-fail :: proc(db: ^DB, sql: string, loc: runtime.Source_Code_Location) -> bool {
-	log.errorf("dsql: %s\n\t%s", sqlite3_errmsg(db.handle), strings.trim_space(sql), location = loc)
-	return false
 }
 
 // A mistake in the calling code, not a state to recover from.

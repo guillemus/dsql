@@ -4,7 +4,7 @@ import "core:fmt"
 import "libs:dsql"
 
 // A cursor reads one row at a time and allocates nothing: for results too big to hold.
-rows :: proc(db: ^dsql.DB) -> bool {
+rows :: proc(db: ^dsql.DB) -> dsql.Error {
 	cursor := dsql.rows_open(
 		db,
 		`SELECT id, page, name, x, y, kind, parent FROM frames ORDER BY page, position`,

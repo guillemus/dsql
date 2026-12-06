@@ -39,7 +39,7 @@ MIGRATIONS := [?]string {
 
 // SQLite keeps the schema version in the file's header, as PRAGMA user_version. Each
 // migration and its version bump commit together, so a failure leaves the last good version.
-migrate :: proc(db: ^dsql.DB) -> bool {
+migrate :: proc(db: ^dsql.DB) -> dsql.Error {
 	dsql.exec(db, `PRAGMA foreign_keys = ON`) or_return
 
 	version: int
@@ -49,12 +49,14 @@ migrate :: proc(db: ^dsql.DB) -> bool {
 		next := version + i + 1
 		dsql.exec(db, `BEGIN IMMEDIATE`) or_return
 		// A PRAGMA takes no ? arguments, so the number goes into the SQL.
-		if !dsql.exec_script(db, script) || !dsql.exec(db, fmt.tprintf("PRAGMA user_version = %d", next)) {
+		err := dsql.exec_script(db, script)
+		if err == .None do err = dsql.exec(db, fmt.tprintf("PRAGMA user_version = %d", next))
+		if err != .None {
 			dsql.exec(db, `ROLLBACK`)
-			return false
+			return err
 		}
 		dsql.exec(db, `COMMIT`) or_return
 		fmt.printfln("schema at version %d", next)
 	}
-	return true
+	return .None
 }

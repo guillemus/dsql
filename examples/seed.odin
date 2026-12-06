@@ -4,7 +4,7 @@ import "core:fmt"
 import "libs:dsql"
 
 // exec and insert bind arguments to ? in order.
-seed :: proc(db: ^dsql.DB) -> bool {
+seed :: proc(db: ^dsql.DB) -> dsql.Error {
 	project := dsql.insert(db, `INSERT INTO projects (name) VALUES (?)`, "Designobo") or_return
 	dsql.exec(db, `INSERT INTO projects (name, theme) VALUES (?, ?)`, "Website", 3) or_return
 
@@ -38,5 +38,5 @@ seed :: proc(db: ^dsql.DB) -> bool {
 
 	dsql.exec(db, `UPDATE frames SET kind = 'note', parent = ? WHERE name = 'Hero'`, header) or_return
 	fmt.printfln("the last update changed %d row", dsql.changes(db))
-	return true
+	return .None
 }

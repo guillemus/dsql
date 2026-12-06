@@ -10,7 +10,7 @@ a_query_compiles_once :: proc(t: ^testing.T) {
 
 	before := db.prepares
 	count: i64
-	for _ in 0 ..< 5 do testing.expect(t, dsql.get(db, &count, `SELECT count(*) FROM frames WHERE page = ?`, 1))
+	for _ in 0 ..< 5 do expect_ok(t, dsql.get(db, &count, `SELECT count(*) FROM frames WHERE page = ?`, 1))
 
 	testing.expect_value(t, db.prepares - before, 1)
 	testing.expect_value(t, count, 2)
@@ -23,8 +23,8 @@ the_same_query_inside_its_own_cursor_gets_a_spare :: proc(t: ^testing.T) {
 
 	query :: `SELECT id FROM frames WHERE page = ? ORDER BY id`
 
-	rows, ok := dsql.rows_open(db, query, 1)
-	testing.expect(t, ok)
+	rows, err := dsql.rows_open(db, query, 1)
+	expect_ok(t, err)
 	defer dsql.rows_close(&rows)
 
 	cached := dsql.cached_count(db)
@@ -36,7 +36,7 @@ the_same_query_inside_its_own_cursor_gets_a_spare :: proc(t: ^testing.T) {
 
 		// The kept statement is stepping, so this one compiles a spare and frees it.
 		inner: [dynamic]i64
-		testing.expect(t, dsql.select(db, &inner, query, 2))
+		expect_ok(t, dsql.select(db, &inner, query, 2))
 		testing.expect_value(t, len(inner), 1)
 		delete(inner)
 		seen += 1
@@ -45,13 +45,13 @@ the_same_query_inside_its_own_cursor_gets_a_spare :: proc(t: ^testing.T) {
 	testing.expect_value(t, seen, 2)
 	testing.expect_value(t, db.prepares - before, 2)
 	testing.expect_value(t, dsql.cached_count(db), cached)
-	testing.expect(t, dsql.rows_close(&rows))
+	expect_ok(t, dsql.rows_close(&rows))
 
 	// Closed, the kept statement serves again.
 	before = db.prepares
 	ids: [dynamic]i64
 	defer delete(ids)
-	testing.expect(t, dsql.select(db, &ids, query, 1))
+	expect_ok(t, dsql.select(db, &ids, query, 1))
 	testing.expect_value(t, db.prepares, before)
 }
 
@@ -61,17 +61,17 @@ the_cache_drops_the_least_recently_used :: proc(t: ^testing.T) {
 	defer dsql.close(db)
 
 	n: i64
-	testing.expect(t, dsql.get(db, &n, `SELECT 1`))
-	testing.expect(t, dsql.get(db, &n, `SELECT 2`))
-	testing.expect(t, dsql.get(db, &n, `SELECT 1`))
-	testing.expect(t, dsql.get(db, &n, `SELECT 3`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 2`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 3`))
 	testing.expect_value(t, dsql.cached_count(db), 2)
 
 	// SELECT 2 went; SELECT 1 was used since, so it stayed.
 	before := db.prepares
-	testing.expect(t, dsql.get(db, &n, `SELECT 1`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 1`))
 	testing.expect_value(t, db.prepares, before)
-	testing.expect(t, dsql.get(db, &n, `SELECT 2`))
+	expect_ok(t, dsql.get(db, &n, `SELECT 2`))
 	testing.expect_value(t, db.prepares, before + 1)
 }
 
@@ -82,7 +82,7 @@ a_cache_of_zero_keeps_nothing :: proc(t: ^testing.T) {
 
 	before := db.prepares
 	n: i64
-	for _ in 0 ..< 3 do testing.expect(t, dsql.get(db, &n, `SELECT 1`))
+	for _ in 0 ..< 3 do expect_ok(t, dsql.get(db, &n, `SELECT 1`))
 	testing.expect_value(t, db.prepares - before, 3)
 	testing.expect_value(t, dsql.cached_count(db), 0)
 }
@@ -93,25 +93,25 @@ a_schema_change_reshapes_a_kept_query :: proc(t: ^testing.T) {
 	defer dsql.close(db)
 
 	query :: `SELECT * FROM kv WHERE k = ?`
-	testing.expect(t, dsql.exec(db, `INSERT INTO kv VALUES ('a', 1)`))
+	expect_ok(t, dsql.exec(db, `INSERT INTO kv VALUES ('a', 1)`))
 
 	Two :: struct {
 		k: string,
 		v: i64,
 	}
 	two: Two
-	testing.expect(t, dsql.get(db, &two, query, "a", allocator = context.temp_allocator))
+	expect_ok(t, dsql.get(db, &two, query, "a", allocator = context.temp_allocator))
 	testing.expect_value(t, two.v, 1)
 
 	// SQLite recompiles the kept statement, and * now has three columns.
-	testing.expect(t, dsql.exec(db, `ALTER TABLE kv ADD COLUMN extra INTEGER NOT NULL DEFAULT 7`))
+	expect_ok(t, dsql.exec(db, `ALTER TABLE kv ADD COLUMN extra INTEGER NOT NULL DEFAULT 7`))
 
 	Three :: struct {
 		using two: Two,
 		extra:     i64,
 	}
 	three: Three
-	testing.expect(t, dsql.get(db, &three, query, "a", allocator = context.temp_allocator))
+	expect_ok(t, dsql.get(db, &three, query, "a", allocator = context.temp_allocator))
 	testing.expect_value(t, three.extra, 7)
 
 	// Each type keeps its own plan for the statement.
@@ -121,7 +121,7 @@ a_schema_change_reshapes_a_kept_query :: proc(t: ^testing.T) {
 		extra: Maybe(i64),
 	}
 	again: Two_Again
-	testing.expect(t, dsql.get(db, &again, query, "a", allocator = context.temp_allocator))
+	expect_ok(t, dsql.get(db, &again, query, "a", allocator = context.temp_allocator))
 	testing.expect_value(t, again.extra.? or_else 0, 7)
 }
 
@@ -129,10 +129,10 @@ a_schema_change_reshapes_a_kept_query :: proc(t: ^testing.T) {
 reads_end_so_other_writers_show_and_checkpoints_finish :: proc(t: ^testing.T) {
 	path := file_path("snapshot")
 
-	reader, ok := dsql.open(path)
-	testing.expect(t, ok)
+	reader, err := dsql.open(path)
+	expect_ok(t, err)
 	defer dsql.close(reader)
-	testing.expect(
+	expect_ok(
 		t,
 		dsql.exec_script(
 			reader,
@@ -140,24 +140,24 @@ reads_end_so_other_writers_show_and_checkpoints_finish :: proc(t: ^testing.T) {
 		),
 	)
 
-	writer, writer_ok := dsql.open(path)
-	testing.expect(t, writer_ok)
+	writer, writer_err := dsql.open(path)
+	expect_ok(t, writer_err)
 	defer dsql.close(writer)
 
 	// get reads one row of two; a statement left there would keep its read open.
 	v: i64
-	testing.expect(t, dsql.get(reader, &v, `SELECT v FROM n ORDER BY v`))
+	expect_ok(t, dsql.get(reader, &v, `SELECT v FROM n ORDER BY v`))
 
-	testing.expect(t, dsql.exec(writer, `INSERT INTO n VALUES (3)`))
+	expect_ok(t, dsql.exec(writer, `INSERT INTO n VALUES (3)`))
 
 	count: i64
-	testing.expect(t, dsql.get(reader, &count, `SELECT count(*) FROM n`))
+	expect_ok(t, dsql.get(reader, &count, `SELECT count(*) FROM n`))
 	testing.expect_value(t, count, 3)
 
 	checkpoint: struct {
 		busy, log, checkpointed: i64,
 	}
-	testing.expect(t, dsql.get(writer, &checkpoint, `PRAGMA wal_checkpoint(TRUNCATE)`))
+	expect_ok(t, dsql.get(writer, &checkpoint, `PRAGMA wal_checkpoint(TRUNCATE)`))
 	testing.expect_value(t, checkpoint.busy, 0)
 }
 
@@ -166,9 +166,9 @@ close_finalizes_kept_statements :: proc(t: ^testing.T) {
 	db := memory_db(t)
 
 	n: i64
-	testing.expect(t, dsql.get(db, &n, `SELECT count(*) FROM pages`))
+	expect_ok(t, dsql.get(db, &n, `SELECT count(*) FROM pages`))
 	testing.expect(t, dsql.cached_count(db) > 0)
 
 	// sqlite3_close fails while any statement lives.
-	testing.expect(t, dsql.close(db))
+	expect_ok(t, dsql.close(db))
 }

@@ -1,11 +1,10 @@
 package tests
 
-import "core:strings"
 import "core:testing"
 import "libs:dsql"
 
 @(test)
-a_foreign_key_failure_is_logged :: proc(t: ^testing.T) {
+a_missing_parent_is_foreign_key :: proc(t: ^testing.T) {
 	db := memory_db(t)
 	defer dsql.close(db)
 
@@ -13,68 +12,92 @@ a_foreign_key_failure_is_logged :: proc(t: ^testing.T) {
 	defer log_destroy(&captured)
 	context.logger = capture(&captured)
 
-	testing.expect(t, !dsql.exec(db, `INSERT INTO pages (project, name) VALUES (?, ?)`, 99, "Orphan"))
-	expect_logged(t, &captured, "FOREIGN KEY constraint failed")
-	testing.expect(t, len(captured.lines) == 1 && strings.contains(captured.lines[0].text, "INSERT INTO pages"))
+	err := dsql.exec(db, `INSERT INTO pages (project, name) VALUES (?, ?)`, 99, "Orphan")
+	testing.expect_value(t, err, dsql.Error.Foreign_Key)
+	testing.expect_value(t, dsql.error_message(db), "FOREIGN KEY constraint failed")
+	testing.expect_value(t, len(captured.lines), 0)
 }
 
 @(test)
-constraint_failures_are_logged :: proc(t: ^testing.T) {
+constraint_failures_have_their_kind :: proc(t: ^testing.T) {
 	db := memory_db(t)
 	defer dsql.close(db)
 
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = capture(&captured)
+
 	cases := [?]struct {
-		sql:  string,
-		arg:  any,
-		want: string,
+		sql:     string,
+		arg:     any,
+		want:    dsql.Error,
+		message: string,
 	} {
-		{`INSERT INTO projects (id, name) VALUES (1, ?)`, "Again", "UNIQUE constraint failed: projects.id"},
-		{`INSERT INTO projects (name) VALUES (?)`, nil, "NOT NULL constraint failed: projects.name"},
-		{`INSERT INTO kv (k, v) VALUES ('a', ?)`, "bad", "CHECK constraint failed"},
+		{`INSERT INTO projects (id, name) VALUES (1, ?)`, "Again", .Unique, "UNIQUE constraint failed: projects.id"},
+		{`INSERT INTO kv (k, v) VALUES ('x', 1), (?, 2)`, "x", .Unique, "UNIQUE constraint failed: kv.k"},
+		{`INSERT INTO projects (name) VALUES (?)`, nil, .Constraint, "NOT NULL constraint failed: projects.name"},
+		{
+			`INSERT INTO kv (k, v) VALUES ('a', ?)`,
+			"bad",
+			.Constraint,
+			"CHECK constraint failed: v IS NULL OR v != 'bad'",
+		},
 	}
 
 	for c in cases {
-		captured: Log
-		context.logger = capture(&captured)
-		testing.expect(t, !dsql.exec(db, c.sql, c.arg))
-		expect_logged(t, &captured, c.want)
-		log_destroy(&captured)
+		testing.expect_value(t, dsql.exec(db, c.sql, c.arg), c.want)
+		testing.expect_value(t, dsql.error_message(db), c.message)
 	}
+	testing.expect_value(t, len(captured.lines), 0)
 
 	// A failed statement leaves the connection usable.
-	testing.expect(t, dsql.exec(db, `INSERT INTO kv (k, v) VALUES ('a', 'good')`))
+	expect_ok(t, dsql.exec(db, `INSERT INTO kv (k, v) VALUES ('a', 'good')`))
+}
+
+@(test)
+no_rows_is_returned_not_logged :: proc(t: ^testing.T) {
+	db := memory_db(t)
+	defer dsql.close(db)
+
+	captured: Log
+	defer log_destroy(&captured)
+	context.logger = capture(&captured)
+
+	name: string
+	testing.expect_value(t, dsql.get(db, &name, `SELECT name FROM projects WHERE id = ?`, 99), dsql.Error.No_Rows)
+	testing.expect_value(t, len(captured.lines), 0)
 }
 
 @(test)
 a_locked_database_fails_and_recovers :: proc(t: ^testing.T) {
 	path := file_path("locked")
 
-	writer, ok := dsql.open(path)
-	testing.expect(t, ok)
+	writer, err := dsql.open(path)
+	expect_ok(t, err)
 	defer dsql.close(writer)
-	testing.expect(t, dsql.exec_script(writer, `PRAGMA journal_mode = WAL; CREATE TABLE n (v INTEGER);`))
+	expect_ok(t, dsql.exec_script(writer, `PRAGMA journal_mode = WAL; CREATE TABLE n (v INTEGER);`))
 
 	// No busy timeout, so it fails at once instead of waiting.
-	other, other_ok := dsql.open(path, busy_ms = 0)
-	testing.expect(t, other_ok)
+	other, other_err := dsql.open(path, busy_ms = 0)
+	expect_ok(t, other_err)
 	defer dsql.close(other)
 
-	testing.expect(t, dsql.exec(writer, `BEGIN IMMEDIATE`))
-	testing.expect(t, dsql.exec(writer, `INSERT INTO n VALUES (1)`))
+	expect_ok(t, dsql.exec(writer, `BEGIN IMMEDIATE`))
+	expect_ok(t, dsql.exec(writer, `INSERT INTO n VALUES (1)`))
 
 	{
 		captured: Log
 		defer log_destroy(&captured)
 		context.logger = capture(&captured)
-		testing.expect(t, !dsql.exec(other, `INSERT INTO n VALUES (2)`))
+		testing.expect_value(t, dsql.exec(other, `INSERT INTO n VALUES (2)`), dsql.Error.Busy)
 		expect_logged(t, &captured, "database is locked")
 	}
 
-	testing.expect(t, dsql.exec(writer, `COMMIT`))
-	testing.expect(t, dsql.exec(other, `INSERT INTO n VALUES (2)`))
+	expect_ok(t, dsql.exec(writer, `COMMIT`))
+	expect_ok(t, dsql.exec(other, `INSERT INTO n VALUES (2)`))
 
 	count: i64
-	testing.expect(t, dsql.get(writer, &count, `SELECT count(*) FROM n`))
+	expect_ok(t, dsql.get(writer, &count, `SELECT count(*) FROM n`))
 	testing.expect_value(t, count, 2)
 }
 
@@ -82,24 +105,24 @@ a_locked_database_fails_and_recovers :: proc(t: ^testing.T) {
 a_read_only_connection_refuses_writes :: proc(t: ^testing.T) {
 	path := file_path("read_only")
 
-	writer, ok := dsql.open(path)
-	testing.expect(t, ok)
-	testing.expect(t, dsql.exec_script(writer, `CREATE TABLE n (v INTEGER); INSERT INTO n VALUES (1);`))
-	testing.expect(t, dsql.close(writer))
+	writer, err := dsql.open(path)
+	expect_ok(t, err)
+	expect_ok(t, dsql.exec_script(writer, `CREATE TABLE n (v INTEGER); INSERT INTO n VALUES (1);`))
+	expect_ok(t, dsql.close(writer))
 
-	reader, reader_ok := dsql.open(path, read_only = true)
-	testing.expect(t, reader_ok)
+	reader, reader_err := dsql.open(path, read_only = true)
+	expect_ok(t, reader_err)
 	defer dsql.close(reader)
 
 	captured: Log
 	defer log_destroy(&captured)
 	context.logger = capture(&captured)
 
-	testing.expect(t, !dsql.exec(reader, `INSERT INTO n VALUES (2)`))
+	testing.expect_value(t, dsql.exec(reader, `INSERT INTO n VALUES (2)`), dsql.Error.Read_Only)
 	expect_logged(t, &captured, "attempt to write a readonly database")
 
 	count: i64
-	testing.expect(t, dsql.get(reader, &count, `SELECT count(*) FROM n`))
+	expect_ok(t, dsql.get(reader, &count, `SELECT count(*) FROM n`))
 	testing.expect_value(t, count, 1)
 }
 
@@ -109,14 +132,14 @@ opening_a_missing_folder_fails :: proc(t: ^testing.T) {
 	defer log_destroy(&captured)
 	context.logger = capture(&captured)
 
-	db, ok := dsql.open("build/test-db/missing/folder/x.db")
-	testing.expect(t, !ok)
+	db, err := dsql.open("build/test-db/missing/folder/x.db")
+	testing.expect_value(t, err, dsql.Error.IO)
 	testing.expect(t, db == nil)
 	expect_logged(t, &captured, "can't open")
 }
 
 @(test)
-a_failing_script_is_logged :: proc(t: ^testing.T) {
+a_failing_script_returns_its_error :: proc(t: ^testing.T) {
 	db := memory_db(t)
 	defer dsql.close(db)
 
@@ -124,6 +147,8 @@ a_failing_script_is_logged :: proc(t: ^testing.T) {
 	defer log_destroy(&captured)
 	context.logger = capture(&captured)
 
-	testing.expect(t, !dsql.exec_script(db, `INSERT INTO kv VALUES ('x', 1); INSERT INTO kv VALUES ('x', 2);`))
-	expect_logged(t, &captured, "UNIQUE constraint failed: kv.k")
+	err := dsql.exec_script(db, `INSERT INTO kv VALUES ('x', 1); INSERT INTO kv VALUES ('x', 2);`)
+	testing.expect_value(t, err, dsql.Error.Unique)
+	testing.expect_value(t, dsql.error_message(db), "UNIQUE constraint failed: kv.k")
+	testing.expect_value(t, len(captured.lines), 0)
 }

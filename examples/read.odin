@@ -3,7 +3,7 @@ package examples
 import "core:fmt"
 import "libs:dsql"
 
-read :: proc(db: ^dsql.DB) -> bool {
+read :: proc(db: ^dsql.DB) -> dsql.Error {
 	// A single value takes the only column.
 	count: int
 	dsql.get(db, &count, `SELECT count(*) FROM frames`) or_return
@@ -29,12 +29,15 @@ read :: proc(db: ^dsql.DB) -> bool {
 	dsql.select(db, &projects, `SELECT id, name, theme FROM projects ORDER BY id`) or_return
 	for p in projects do fmt.printfln("  %d %s theme=%v", p.id, p.name, p.theme)
 
-	// get is false when there's no row, and dest stays as it was.
+	// get returns .No_Rows when there's no row, and dest stays as it was.
 	missing := Project {
 		name = "unchanged",
 	}
-	if !dsql.get(db, &missing, `SELECT id, name, theme FROM projects WHERE id = ?`, 99) {
+	err := dsql.get(db, &missing, `SELECT id, name, theme FROM projects WHERE id = ?`, 99)
+	if err == .No_Rows {
 		fmt.println("no project 99; still", missing.name)
+	} else if err != .None {
+		return err
 	}
-	return true
+	return .None
 }

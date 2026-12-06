@@ -5,17 +5,17 @@ sqlx for Odin, SQLite only. Reads fill structs by column name through `core:refl
 ```odin
 import "libs:dsql"
 
-db, ok := dsql.open("app.db")
+db := dsql.open("app.db") or_return
 defer dsql.close(db)
 
 page: Page
-dsql.get(db, &page, `SELECT id, name, cam_x AS "camera.x" FROM pages WHERE id = ?`, id)
+dsql.get(db, &page, `SELECT id, name, cam_x AS "camera.x" FROM pages WHERE id = ?`, id) or_return
 
 pages: [dynamic]Page
-dsql.select(db, &pages, `SELECT id, name FROM pages WHERE project = ?`, project)
+dsql.select(db, &pages, `SELECT id, name FROM pages WHERE project = ?`, project) or_return
 
-dsql.named_exec(db, `UPDATE pages SET name = :name, cam_x = $camera::x WHERE id = :id`, page)
-id, _ := dsql.insert(db, `INSERT INTO pages (name) VALUES (?)`, "Home")
+dsql.named_exec(db, `UPDATE pages SET name = :name, cam_x = $camera::x WHERE id = :id`, page) or_return
+id := dsql.insert(db, `INSERT INTO pages (name) VALUES (?)`, "Home") or_return
 ```
 
 ## Setup
@@ -43,6 +43,7 @@ Odin rejects absolute paths here.
 | `exec_script` | Runs several statements, such as a migration |
 | `expand_in` | Turns `IN (?)` with a slice into `IN (?, ?, ?)` |
 | `changes` | Rows changed by the last write |
+| `error_message` | SQLite's message for the last failure |
 
 ## Rules
 
@@ -50,7 +51,10 @@ Odin rejects absolute paths here.
 - `using` fields flatten. A nested struct takes columns like `"camera.x"`. In named parameters, write `$camera::x`, since SQLite doesn't allow a `.` there.
 - NULL goes only into a `Maybe(T)`.
 - Fields can be integers, enums, floats, bools, strings, `[]u8`, or distinct types of these.
-- Every call returns `false` on a failure such as busy, a constraint, or a full disk, and logs the SQL and the caller. `get` also returns `false` when there is no row.
+- Every call returns an `Error`, and `.None` is zero, so `or_return` works.
+  - Expected ones are yours to handle and aren't logged: `No_Rows` (from `get`), `Empty_List` (from `expand_in`), `Unique`, `Foreign_Key`, `Constraint`.
+  - The machine's are also logged with the SQL and the caller: `Busy`, `Read_Only`, `Full`, `IO`, `Corrupt`, `No_Memory`, `Other`.
+  - Match a group with a range: `case .No_Rows ..= .Constraint:` or `case .Busy ..= .Other:`.
 - Mistakes in the calling code panic. These include bad SQL, wrong arguments, a column with no field, and a value that doesn't fit its field.
 - Statements are compiled once and kept (`cache_size`, 256 by default).
 - Double-quoted strings are off on every connection: `"x"` is always a column.

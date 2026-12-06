@@ -3,7 +3,7 @@ package examples
 import "core:fmt"
 import "libs:dsql"
 
-structs :: proc(db: ^dsql.DB) -> bool {
+structs :: proc(db: ^dsql.DB) -> dsql.Error {
 	// Name a column "camera.x" to fill page.camera.x. The Settings camera is NULL, and
 	// Camera's fields aren't Maybes, so the SQL picks the default.
 	pages := make([dynamic]Page, context.temp_allocator)
@@ -45,5 +45,5 @@ structs :: proc(db: ^dsql.DB) -> bool {
 		allocator = context.temp_allocator,
 	) or_return
 	fmt.printfln("  frame %d %s, kind %s, parent %v, %s", hero.id, hero.name, hero.kind, hero.parent, hero.html)
-	return true
+	return .None
 }

@@ -3,16 +3,17 @@ sqlx for Odin, SQLite only. Reads fill structs by column name with core:reflect;
 arguments to ? in order, or struct fields to :name.
 
 	theme: Theme
-	if !dsql.get(db, &theme, `SELECT id, name FROM themes WHERE id = ?`, id) do return
+	dsql.get(db, &theme, `SELECT id, name FROM themes WHERE id = ?`, id) or_return
 
 	pages: [dynamic]Page
 	dsql.select(db, &pages, `SELECT id, name FROM pages WHERE project = ?`, project)
 
 	dsql.named_exec(db, `UPDATE pages SET name = :name WHERE id = :id`, page)
 
-A failure (busy, a constraint, a full disk) is logged with the SQL and the caller, and the
-call returns false. A mistake in the calling code (bad SQL, wrong arguments, a column with no
-field, NULL into a field that isn't a Maybe) panics.
+Every call returns an Error: .None, something the caller expects (no row, a constraint), or the
+machine's (busy, a full disk), which is also logged with the SQL and the caller. A mistake in the
+calling code (bad SQL, wrong arguments, a column with no field, NULL into a field that isn't a
+Maybe) panics.
 */
 package dsql
 
@@ -20,8 +21,8 @@ import "base:runtime"
 import "core:log"
 import "core:strings"
 
-// Fills dest from the first row. false when there's no row or it failed; dest is left alone
-// then. Text and blobs are copied into allocator. dest is a struct, whose fields take the
+// Fills dest from the first row; .No_Rows when there's none. dest is left alone unless it
+// returns .None. Text and blobs are copied into allocator. dest is a struct, whose fields take the
 // columns of their name, or a single value like i64 or string, which takes the only column.
 get :: proc(
 	db: ^DB,
@@ -30,7 +31,7 @@ get :: proc(
 	args: ..any,
 	allocator := context.allocator,
 	loc := #caller_location,
-) -> bool {
+) -> Error {
 	stmt, cached := statement(db, sql, loc) or_return
 	defer release(stmt, cached)
 
@@ -47,7 +48,7 @@ named_get :: proc(
 	arg: any,
 	allocator := context.allocator,
 	loc := #caller_location,
-) -> bool {
+) -> Error {
 	stmt, cached := statement(db, sql, loc) or_return
 	defer release(stmt, cached)
 
@@ -56,7 +57,7 @@ named_get :: proc(
 }
 
 // Appends every row to dest. Text and blobs go in dest's allocator.
-select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #caller_location) -> bool {
+select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #caller_location) -> Error {
 	stmt, cached := statement(db, sql, loc) or_return
 	defer release(stmt, cached)
 
@@ -70,12 +71,12 @@ select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #ca
 	defer if spare do delete(plan.targets, db.allocator)
 
 	for {
-		switch sqlite3_step(stmt) {
+		switch code := sqlite3_step(stmt); code {
 		case SQLITE_ROW:
 		case SQLITE_DONE:
-			return true
+			return .None
 		case:
-			return fail(db, sql, loc)
+			return fail(db, code, sql, loc)
 		}
 
 		if !planned {
@@ -87,13 +88,13 @@ select :: proc(db: ^DB, dest: ^[dynamic]$T, sql: string, args: ..any, loc := #ca
 		row_write(stmt, plan, &row, allocator, true, loc)
 		if _, err := append(dest, row); err != nil {
 			log.errorf("dsql: can't grow the list: %v", err, location = loc)
-			return false
+			return .No_Memory
 		}
 	}
 }
 
 // Runs one statement. Rows it returns, as with RETURNING, are skipped.
-exec :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> bool {
+exec :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> Error {
 	stmt, cached := statement(db, sql, loc) or_return
 	defer release(stmt, cached)
 
@@ -103,7 +104,7 @@ exec :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> bool
 
 // exec with :name, @name and $name parameters taken from arg's fields: name or db tag, using
 // fields included, $outer::inner for a nested struct's field.
-named_exec :: proc(db: ^DB, sql: string, arg: any, loc := #caller_location) -> bool {
+named_exec :: proc(db: ^DB, sql: string, arg: any, loc := #caller_location) -> Error {
 	stmt, cached := statement(db, sql, loc) or_return
 	defer release(stmt, cached)
 
@@ -112,22 +113,19 @@ named_exec :: proc(db: ^DB, sql: string, arg: any, loc := #caller_location) -> b
 }
 
 // exec, then the new row's rowid.
-insert :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (id: i64, ok: bool) {
+insert :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (id: i64, err: Error) {
 	exec(db, sql, ..args, loc = loc) or_return
-	return sqlite3_last_insert_rowid(db.handle), true
+	return sqlite3_last_insert_rowid(db.handle), .None
 }
 
 // Runs several statements separated by semicolons, without arguments: a schema, a migration.
 // It stops at the first that fails; wrap it in a transaction to keep all or none.
-exec_script :: proc(db: ^DB, sql: string, loc := #caller_location) -> bool {
-	message: cstring
+exec_script :: proc(db: ^DB, sql: string, loc := #caller_location) -> Error {
 	script := strings.clone_to_cstring(sql, context.temp_allocator)
-	if sqlite3_exec(db.handle, script, nil, nil, &message) != SQLITE_OK {
-		log.errorf("dsql: %s", message, location = loc)
-		sqlite3_free(rawptr(message))
-		return false
+	if code := sqlite3_exec(db.handle, script, nil, nil, nil); code != SQLITE_OK {
+		return fail(db, code, "", loc)
 	}
-	return true
+	return .None
 }
 
 // A cursor over a query's rows, for results too big to hold at once.
@@ -139,8 +137,8 @@ Rows :: struct {
 	loc:    runtime.Source_Code_Location,
 	plan:   Plan,
 	spare:  bool,
-	// Set when a step failed; rows_next stops and rows_close returns false.
-	failed: bool,
+	// Set when a step failed; rows_next stops and rows_close returns it.
+	err:    Error,
 	done:   bool,
 }
 
@@ -153,26 +151,25 @@ Rows :: struct {
 // 	for dsql.rows_next(&rows) {
 // 		dsql.rows_scan(&rows, &frame)
 // 	}
-// 	return !rows.failed
-rows_open :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (rows: Rows, ok: bool) {
+// 	return rows.err
+rows_open :: proc(db: ^DB, sql: string, args: ..any, loc := #caller_location) -> (rows: Rows, err: Error) {
 	stmt, cached := statement(db, sql, loc) or_return
 	bind_positional(stmt, args, loc)
-	return Rows{db = db, stmt = stmt, cached = cached, sql = sql, loc = loc}, true
+	return Rows{db = db, stmt = stmt, cached = cached, sql = sql, loc = loc}, .None
 }
 
-// Moves to the next row; false at the end or when it failed (rows.failed).
+// Moves to the next row; false at the end or when it failed (rows.err).
 rows_next :: proc(rows: ^Rows) -> bool {
 	if rows.done || rows.stmt == nil do return false
 
-	switch sqlite3_step(rows.stmt) {
+	switch code := sqlite3_step(rows.stmt); code {
 	case SQLITE_ROW:
 		return true
 	case SQLITE_DONE:
 		rows.done = true
 	case:
 		rows.done = true
-		rows.failed = true
-		fail(rows.db, rows.sql, rows.loc)
+		rows.err = fail(rows.db, code, rows.sql, rows.loc)
 	}
 	return false
 }
@@ -187,19 +184,19 @@ rows_scan :: proc(rows: ^Rows, dest: ^$T, loc := #caller_location) {
 	row_write(rows.stmt, rows.plan, dest, {}, false, loc)
 }
 
-// Ends the query. false if a step failed.
-rows_close :: proc(rows: ^Rows) -> bool {
+// Ends the query, returning the error a step met.
+rows_close :: proc(rows: ^Rows) -> Error {
 	if rows.stmt != nil {
 		release(rows.stmt, rows.cached)
 		if rows.spare do delete(rows.plan.targets, rows.db.allocator)
 	}
 	rows.stmt = nil
 	rows.done = true
-	return !rows.failed
+	return rows.err
 }
 
 // sqlx.In: spreads each slice argument over its ?, so `id IN (?)` with three ids becomes
-// `id IN (?, ?, ?)`. Other arguments pass through. []u8 is a blob, not a list. false for an
+// `id IN (?, ?, ?)`. Other arguments pass through. []u8 is a blob, not a list. .Empty_List for an
 // empty list, which SQL can't express.
 //
 // 	sql, args := dsql.expand_in(`SELECT * FROM frames WHERE id IN (?) AND page = ?`, ids, page) or_return
@@ -212,7 +209,7 @@ expand_in :: proc(
 ) -> (
 	out_sql: string,
 	out_args: []any,
-	ok: bool,
+	err: Error,
 ) {
 	b := strings.builder_make(allocator)
 	list := make([dynamic]any, allocator)
@@ -262,10 +259,7 @@ expand_in :: proc(
 				continue
 			}
 
-			if count == 0 {
-				log.errorf("dsql: expand_in got an empty list for argument %d", next, location = loc)
-				return "", nil, false
-			}
+			if count == 0 do return "", nil, .Empty_List
 
 			for item in 0 ..< count {
 				if item > 0 do strings.write_string(&b, ", ")
@@ -281,7 +275,7 @@ expand_in :: proc(
 
 	// Each any points at a copy or into the caller's lists, never at args itself.
 	out_args = transmute([]any)runtime.Raw_Slice{raw_data(list), len(list)}
-	return strings.to_string(b), out_args, true
+	return strings.to_string(b), out_args, .None
 }
 
 // An argument's value may live only as long as the call; keep a copy.
@@ -309,13 +303,13 @@ read_one :: proc(
 	sql: string,
 	allocator: runtime.Allocator,
 	loc: runtime.Source_Code_Location,
-) -> bool {
-	switch sqlite3_step(stmt) {
+) -> Error {
+	switch code := sqlite3_step(stmt); code {
 	case SQLITE_ROW:
 	case SQLITE_DONE:
-		return false
+		return .No_Rows
 	case:
-		return fail(db, sql, loc)
+		return fail(db, code, sql, loc)
 	}
 
 	plan, spare := plan_find(db, stmt, cached, T, loc)
@@ -325,18 +319,18 @@ read_one :: proc(
 	row := dest^
 	row_write(stmt, plan, &row, allocator, true, loc)
 	dest^ = row
-	return true
+	return .None
 }
 
 @(private = "file")
-run :: proc(db: ^DB, stmt: ^Stmt, sql: string, loc: runtime.Source_Code_Location) -> bool {
+run :: proc(db: ^DB, stmt: ^Stmt, sql: string, loc: runtime.Source_Code_Location) -> Error {
 	for {
-		switch sqlite3_step(stmt) {
+		switch code := sqlite3_step(stmt); code {
 		case SQLITE_ROW:
 		case SQLITE_DONE:
-			return true
+			return .None
 		case:
-			return fail(db, sql, loc)
+			return fail(db, code, sql, loc)
 		}
 	}
 }

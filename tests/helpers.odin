@@ -79,10 +79,14 @@ Frame :: struct {
 
 // A database in memory with SCHEMA's tables and rows.
 memory_db :: proc(t: ^testing.T, cache_size := 256, loc := #caller_location) -> ^dsql.DB {
-	db, ok := dsql.open(":memory:", cache_size = cache_size)
-	testing.expect(t, ok, "open", loc = loc)
-	testing.expect(t, dsql.exec_script(db, SCHEMA), "schema", loc = loc)
+	db, err := dsql.open(":memory:", cache_size = cache_size)
+	expect_ok(t, err, loc)
+	expect_ok(t, dsql.exec_script(db, SCHEMA), loc)
 	return db
+}
+
+expect_ok :: proc(t: ^testing.T, err: dsql.Error, loc := #caller_location) -> bool {
+	return testing.expect_value(t, err, dsql.Error.None, loc = loc)
 }
 
 // A database file of its own under build/test-db, removed first.

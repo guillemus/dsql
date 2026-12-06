@@ -4,7 +4,7 @@ import "core:fmt"
 import "libs:dsql"
 
 // named_exec and named_get bind :name, @name and $name from a struct's fields.
-named :: proc(db: ^dsql.DB) -> bool {
+named :: proc(db: ^dsql.DB) -> dsql.Error {
 	page: Page
 	dsql.get(
 		db,
@@ -44,5 +44,5 @@ named :: proc(db: ^dsql.DB) -> bool {
 		frame,
 	) or_return
 	fmt.printfln("renamed page %d to %s; added frame %d at position %d", page.id, page.name, made.id, made.position)
-	return true
+	return .None
 }
