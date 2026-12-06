@@ -1,0 +1,21 @@
+[tools]
+odin = "dev-2026-11a"
+
+[tasks.test]
+description = "Run the tests"
+run = "odin test tests -collection:libs=. -vet -strict-style -out:build/tests"
+
+[tasks.check]
+description = "Type-check the package, tests and examples"
+run = [
+  "odin check tests -collection:libs=. -vet -strict-style -no-entry-point",
+  "odin check examples -collection:libs=. -vet -strict-style",
+]
+
+[tasks.format]
+description = "Format the Odin code"
+run = "odinfmt -w dsql && odinfmt -w tests && odinfmt -w examples"
+
+[tasks.example]
+description = "Run the examples"
+run = "odin run examples -collection:libs=. -vet -strict-style -out:build/examples"

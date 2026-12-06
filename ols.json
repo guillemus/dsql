@@ -1,0 +1,7 @@
+{
+	"$schema": "https://raw.githubusercontent.com/DanielGavin/ols/master/misc/ols.schema.json",
+	"checker_args": "-vet -strict-style",
+	"collections": [{"name": "libs", "path": "."}],
+	"profile": "default",
+	"profiles": [{"name": "default", "checker_path": ["dsql", "tests"]}]
+}

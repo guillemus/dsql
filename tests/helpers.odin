@@ -1,0 +1,144 @@
+package tests
+
+import "base:runtime"
+import "core:fmt"
+import "core:log"
+import "core:mem/virtual"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import "libs:dsql"
+
+SCHEMA :: `
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE projects (
+	id         INTEGER PRIMARY KEY,
+	name       TEXT NOT NULL,
+	theme      INTEGER,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE pages (
+	id       INTEGER PRIMARY KEY,
+	project  INTEGER NOT NULL REFERENCES projects (id),
+	name     TEXT NOT NULL,
+	position INTEGER NOT NULL DEFAULT 0,
+	cam_x    REAL,
+	cam_y    REAL,
+	zoom     REAL
+);
+
+CREATE TABLE frames (
+	id     INTEGER PRIMARY KEY,
+	page   INTEGER NOT NULL REFERENCES pages (id),
+	name   TEXT NOT NULL,
+	x      REAL NOT NULL,
+	y      REAL NOT NULL,
+	html   TEXT NOT NULL DEFAULT '',
+	kind   TEXT NOT NULL DEFAULT 'design',
+	parent INTEGER,
+	deps   BLOB
+);
+
+CREATE TABLE kv (
+	k TEXT PRIMARY KEY,
+	v CHECK (v IS NULL OR v != 'bad')
+);
+
+INSERT INTO projects (id, name, theme, updated_at) VALUES (1, 'Designobo', 7, 100), (2, 'Empty', NULL, 50);
+INSERT INTO pages (id, project, name, position, cam_x, cam_y, zoom) VALUES
+	(1, 1, 'Home', 0, 10, 20, 1.5),
+	(2, 1, 'Settings', 1, NULL, NULL, NULL);
+INSERT INTO frames (id, page, name, x, y, html, parent, deps) VALUES
+	(1, 1, 'Header', 0, 0, '<div/>', NULL, x'0102'),
+	(2, 1, 'Logo', 5, 5, '<img/>', 1, NULL),
+	(3, 2, 'Form', 1.5, 2.5, '', NULL, x'');
+`
+
+Camera :: struct {
+	x, y, zoom: f64,
+}
+
+Page :: struct {
+	id:     i64,
+	name:   string,
+	camera: Camera,
+}
+
+Blob :: distinct []u8
+
+Frame :: struct {
+	id:     i64,
+	page:   i64,
+	name:   string,
+	x, y:   f64,
+	kind:   string,
+	parent: Maybe(i64),
+}
+
+// A database in memory with SCHEMA's tables and rows.
+memory_db :: proc(t: ^testing.T, cache_size := 256, loc := #caller_location) -> ^dsql.DB {
+	db, ok := dsql.open(":memory:", cache_size = cache_size)
+	testing.expect(t, ok, "open", loc = loc)
+	testing.expect(t, dsql.exec_script(db, SCHEMA), "schema", loc = loc)
+	return db
+}
+
+// A database file of its own under build/test-db, removed first.
+file_path :: proc(name: string) -> string {
+	os.make_directory_all("build/test-db")
+	path := fmt.tprintf("build/test-db/%s.db", name)
+	for suffix in ([]string{"", "-wal", "-shm"}) do os.remove(strings.concatenate({path, suffix}, context.temp_allocator))
+	return path
+}
+
+// Keeps what's logged, so a test can check that a failure was reported and where.
+Log :: struct {
+	lines: [dynamic]Logged,
+}
+
+Logged :: struct {
+	text: string,
+	file: string,
+}
+
+capture :: proc(captured: ^Log) -> log.Logger {
+	return log.Logger{procedure = capture_proc, data = captured, lowest_level = .Debug}
+}
+
+@(private = "file")
+capture_proc :: proc(
+	data: rawptr,
+	level: log.Level,
+	text: string,
+	options: log.Options,
+	location := #caller_location,
+) {
+	captured := (^Log)(data)
+	append(&captured.lines, Logged{strings.clone(text), strings.clone(location.file_path)})
+}
+
+log_destroy :: proc(captured: ^Log) {
+	for line in captured.lines {
+		delete(line.text)
+		delete(line.file)
+	}
+	delete(captured.lines)
+}
+
+// The one line logged holds text and points at this test file.
+expect_logged :: proc(t: ^testing.T, captured: ^Log, text: string, loc := #caller_location) {
+	if !testing.expectf(t, len(captured.lines) == 1, "logged %d lines, want 1: %v", len(captured.lines), captured.lines, loc = loc) do return
+
+	line := captured.lines[0]
+	testing.expectf(t, strings.contains(line.text, text), "logged %q, want it to hold %q", line.text, text, loc = loc)
+	testing.expectf(t, line.file == loc.file_path, "logged at %s, want %s", line.file, loc.file_path, loc = loc)
+}
+
+// An arena outside the test runner's leak check, for tests that end in a panic.
+untracked :: proc() -> runtime.Allocator {
+	arena := new(virtual.Arena, runtime.heap_allocator())
+	_ = virtual.arena_init_growing(arena)
+	return virtual.arena_allocator(arena)
+}
