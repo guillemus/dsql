@@ -1,6 +1,7 @@
 #+private
 package dsql
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:reflect"
 import "core:strings"
@@ -41,8 +42,15 @@ fields_collect :: proc(
 		offset := base_offset + struct_info.offsets[field_idx]
 		_, is_struct := runtime.type_info_base(field_type).variant.(runtime.Type_Info_Struct)
 
+		is_using: bool
+		when intrinsics.type_has_field(runtime.Type_Info_Struct, "field_flags") {
+			is_using = .Using in struct_info.field_flags[field_idx]
+		} else {
+			is_using = struct_info.usings[field_idx]
+		}
+
 		switch {
-		case struct_info.usings[field_idx] && is_struct:
+		case is_using && is_struct:
 			fields_collect(fields, owner, field_type, prefix, offset, loc)
 		case is_struct:
 			inner_prefix := strings.concatenate({prefix, column, "."}, context.temp_allocator)
