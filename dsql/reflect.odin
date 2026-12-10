@@ -1,7 +1,6 @@
 #+private
 package dsql
 
-import "base:intrinsics"
 import "base:runtime"
 import "core:reflect"
 import "core:strings"
@@ -28,7 +27,7 @@ fields_collect :: proc(
 	base_offset: uintptr,
 	loc: runtime.Source_Code_Location,
 ) {
-	struct_info := runtime.type_info_base(type).variant.(runtime.Type_Info_Struct)
+	struct_info := runtime.type_info_base(type).variant.(^runtime.Type_Info_Struct)
 	for field_idx in 0 ..< int(struct_info.field_count) {
 		name := struct_info.names[field_idx]
 		if name == "_" do continue
@@ -40,17 +39,10 @@ fields_collect :: proc(
 
 		field_type := struct_info.types[field_idx]
 		offset := base_offset + struct_info.offsets[field_idx]
-		_, is_struct := runtime.type_info_base(field_type).variant.(runtime.Type_Info_Struct)
-
-		is_using: bool
-		when intrinsics.type_has_field(runtime.Type_Info_Struct, "field_flags") {
-			is_using = .Using in struct_info.field_flags[field_idx]
-		} else {
-			is_using = struct_info.usings[field_idx]
-		}
+		_, is_struct := runtime.type_info_base(field_type).variant.(^runtime.Type_Info_Struct)
 
 		switch {
-		case is_using && is_struct:
+		case .Using in struct_info.field_flags[field_idx] && is_struct:
 			fields_collect(fields, owner, field_type, prefix, offset, loc)
 		case is_struct:
 			inner_prefix := strings.concatenate({prefix, column, "."}, context.temp_allocator)
@@ -67,7 +59,7 @@ fields_collect :: proc(
 
 // The T of a Maybe(T).
 maybe_inner :: proc(type: ^runtime.Type_Info) -> (^runtime.Type_Info, bool) {
-	info, is_union := runtime.type_info_base(type).variant.(runtime.Type_Info_Union)
+	info, is_union := runtime.type_info_base(type).variant.(^runtime.Type_Info_Union)
 	if !is_union || len(info.variants) != 1 || info.no_nil {
 		return nil, false
 	}
@@ -77,7 +69,7 @@ maybe_inner :: proc(type: ^runtime.Type_Info) -> (^runtime.Type_Info, bool) {
 
 type_is_byte :: proc(type: ^runtime.Type_Info) -> bool {
 	base := runtime.type_info_base(type)
-	_, is_int := base.variant.(runtime.Type_Info_Integer)
+	_, is_int := base.variant.(^runtime.Type_Info_Integer)
 	return is_int && base.size == 1
 }
 
@@ -89,12 +81,12 @@ list_items :: proc(value: any) -> (items: rawptr, count: int, item_type: ^runtim
 
 	base := runtime.type_info_base(type_info_of(value.id))
 	#partial switch info in base.variant {
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Slice:
 		if type_is_byte(info.elem) do return nil, 0, nil, false
 
 		raw := (^runtime.Raw_Slice)(value.data)
 		return raw.data, raw.len, info.elem, true
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		if type_is_byte(info.elem) do return nil, 0, nil, false
 
 		raw := (^runtime.Raw_Dynamic_Array)(value.data)

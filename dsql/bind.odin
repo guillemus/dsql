@@ -33,12 +33,12 @@ bind_positional :: proc(statement: ^Stmt, args: []any, loc: runtime.Source_Code_
 bind_named :: proc(statement: ^Stmt, arg: any, loc: runtime.Source_Code_Location) {
 	value := arg
 	arg_base := runtime.type_info_base(type_info_of(arg.id))
-	if pointer, is_pointer := arg_base.variant.(runtime.Type_Info_Pointer); is_pointer {
+	if pointer, is_pointer := arg_base.variant.(^runtime.Type_Info_Pointer); is_pointer {
 		value = any{(^rawptr)(arg.data)^, pointer.elem.id}
 	}
 
 	value_base := runtime.type_info_base(type_info_of(value.id))
-	_, is_struct := value_base.variant.(runtime.Type_Info_Struct)
+	_, is_struct := value_base.variant.(^runtime.Type_Info_Struct)
 	if !is_struct || value.data == nil {
 		bug(loc, "dsql: named parameters take a struct, not a %v", arg.id)
 	}
@@ -71,13 +71,13 @@ bind_value :: proc(statement: ^Stmt, index: c.int, value: any, loc: runtime.Sour
 
 	base := runtime.type_info_base(type_info_of(value.id))
 	#partial switch info in base.variant {
-	case runtime.Type_Info_Integer:
+	case ^runtime.Type_Info_Integer:
 		sqlite3_bind_int64(statement, index, int_load(value.data, base.size, info.signed))
-	case runtime.Type_Info_Enum:
+	case ^runtime.Type_Info_Enum:
 		backing_type := runtime.type_info_base(info.base)
-		signed := backing_type.variant.(runtime.Type_Info_Integer).signed
+		signed := backing_type.variant.(^runtime.Type_Info_Integer).signed
 		sqlite3_bind_int64(statement, index, int_load(value.data, base.size, signed))
-	case runtime.Type_Info_Float:
+	case ^runtime.Type_Info_Float:
 		switch base.size {
 		case 4:
 			sqlite3_bind_double(statement, index, f64((^f32)(value.data)^))
@@ -86,13 +86,13 @@ bind_value :: proc(statement: ^Stmt, index: c.int, value: any, loc: runtime.Sour
 		case:
 			bug(loc, "dsql: can't bind a %v; use f32 or f64", value.id)
 		}
-	case runtime.Type_Info_Boolean:
+	case ^runtime.Type_Info_Boolean:
 		flag: i64 = 0
 		if int_load(value.data, base.size, false) != 0 {
 			flag = 1
 		}
 		sqlite3_bind_int64(statement, index, flag)
-	case runtime.Type_Info_String:
+	case ^runtime.Type_Info_String:
 		if info.encoding != .UTF_8 {
 			bug(loc, "dsql: can't bind a %v", value.id)
 		}
@@ -109,17 +109,17 @@ bind_value :: proc(statement: ^Stmt, index: c.int, value: any, loc: runtime.Sour
 		if len(text) == 0 do data = raw_data(string(" "))
 
 		sqlite3_bind_text(statement, index, data, c.int(len(text)), SQLITE_TRANSIENT)
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Slice:
 		if !type_is_byte(info.elem) {
 			bug(loc, "dsql: can't bind a %v; for IN lists use expand_in", value.id)
 		}
 		bind_bytes(statement, index, (^[]u8)(value.data)^)
-	case runtime.Type_Info_Dynamic_Array:
+	case ^runtime.Type_Info_Dynamic_Array:
 		if !type_is_byte(info.elem) {
 			bug(loc, "dsql: can't bind a %v; for IN lists use expand_in", value.id)
 		}
 		bind_bytes(statement, index, (^[dynamic]u8)(value.data)^[:])
-	case runtime.Type_Info_Union:
+	case ^runtime.Type_Info_Union:
 		variant := reflect.union_variant_typeid(value)
 		if variant == nil {
 			sqlite3_bind_null(statement, index)

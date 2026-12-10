@@ -87,7 +87,7 @@ plan_make :: proc(
 	columns := int(sqlite3_column_count(statement))
 
 	base := runtime.type_info_base(type_info_of(T))
-	_, is_struct := base.variant.(runtime.Type_Info_Struct)
+	_, is_struct := base.variant.(^runtime.Type_Info_Struct)
 	if !is_struct {
 		if columns != 1 {
 			return {}, scan_fail(sql, loc, "a %v takes one column but the query returns %d", T, columns)
@@ -144,26 +144,26 @@ target_make :: proc(
 	target.size = base.size
 
 	#partial switch info in base.variant {
-	case runtime.Type_Info_Integer:
+	case ^runtime.Type_Info_Integer:
 		target.kind = .Int
 		target.signed = info.signed
-	case runtime.Type_Info_Enum:
+	case ^runtime.Type_Info_Enum:
 		backing_type := runtime.type_info_base(info.base)
 		target.kind = .Int
-		target.signed = backing_type.variant.(runtime.Type_Info_Integer).signed
-	case runtime.Type_Info_Float:
+		target.signed = backing_type.variant.(^runtime.Type_Info_Integer).signed
+	case ^runtime.Type_Info_Float:
 		if base.size != 4 && base.size != 8 {
 			bug(loc, "dsql: %s is a %v; use f32 or f64", field_label(owner, name), value_type.id)
 		}
 		target.kind = .Float
-	case runtime.Type_Info_Boolean:
+	case ^runtime.Type_Info_Boolean:
 		target.kind = .Bool
-	case runtime.Type_Info_String:
+	case ^runtime.Type_Info_String:
 		if info.is_cstring || info.encoding != .UTF_8 {
 			bug(loc, "dsql: %s is a %v; use string", field_label(owner, name), value_type.id)
 		}
 		target.kind = .String
-	case runtime.Type_Info_Slice:
+	case ^runtime.Type_Info_Slice:
 		if !type_is_byte(info.elem) {
 			bug(loc, "dsql: %s is a %v, which dsql can't read", field_label(owner, name), value_type.id)
 		}
@@ -327,7 +327,7 @@ row_write :: proc(statement: ^Stmt, plan: Plan, dest: rawptr, allocator: runtime
 // The field's path for a struct, nothing for a single value.
 column_name :: proc(statement: ^Stmt, column: c.int, T: typeid) -> string {
 	base := runtime.type_info_base(type_info_of(T))
-	_, is_struct := base.variant.(runtime.Type_Info_Struct)
+	_, is_struct := base.variant.(^runtime.Type_Info_Struct)
 	if !is_struct do return ""
 
 	return string(sqlite3_column_name(statement, column))
